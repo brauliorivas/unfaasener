@@ -1,0 +1,23 @@
+[project]
+name = "unfaasener"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { email = "brauliorivas2004@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = []
+
+[project.scripts]
+unfaasener = "unfaasener:main"
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "python-lsp-server>=1.15.0",
+    "ruff>=0.17.5",
+]
