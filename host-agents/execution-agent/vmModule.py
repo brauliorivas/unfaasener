@@ -12,7 +12,7 @@ import psutil
 import subprocess
 import sys
 from threading import Thread, Lock
-from time import sleep
+from time import perf_counter_ns, sleep
 import uuid
 import wget
 from zipfile import ZipFile
@@ -448,6 +448,7 @@ def containerize(functionname):
 
 
 def callback(message: pubsub_v1.subscriber.message.Message) -> None:
+    received_ns = perf_counter_ns()  # T0: include acknowledgment and admission waiting.
     before = datetime.datetime.now()
     global activeThreads
     global activeThreadCheckLock
@@ -505,7 +506,7 @@ def callback(message: pubsub_v1.subscriber.message.Message) -> None:
                 break
         print("active request processing threads: " + str(len(activeThreads)))
         if threadsRemoved:
-            thread2 = Thread(target=processReqs, args=(jsonfile, before))
+            thread2 = Thread(target=processReqs, args=(jsonfile, before, received_ns))
             activeThreads.append(thread2)
             thread2.start()
             activeThreadCheckLock.release()
@@ -514,12 +515,12 @@ def callback(message: pubsub_v1.subscriber.message.Message) -> None:
         sleep(0.02)
 
     if checkedForAvailableThread is False:
-        thread2 = Thread(target=processReqs, args=(jsonfile, before))
+        thread2 = Thread(target=processReqs, args=(jsonfile, before, received_ns))
         activeThreads.append(thread2)
         thread2.start()
 
 
-def processReqs(jsonfile, before):
+def processReqs(jsonfile, before, received_ns):
     tot_cont_hash = uuid.uuid4().hex
     global adaptiveConcurrency
     global allDurationsAvg
@@ -622,6 +623,7 @@ def processReqs(jsonfile, before):
             print(
                 f"{tot_cont_hash}:before running::: {(((datetime.datetime.now()) - before).total_seconds())} seconds.{reqID}"
             )
+            dispatched_ns = perf_counter_ns()  # T1: immediately before Docker exec.
             _, stream = cont.exec_run(
                 "python3 /app/main.py '"
                 + str(jsonfile).replace("'", '"')
@@ -666,6 +668,7 @@ def processReqs(jsonfile, before):
         lastexecutiontimestamps[container.id] = before
         container.start()
         cmd = "python3 /app/main.py '" + str(jsonfile).replace("'", '"') + "' " + reqID
+        dispatched_ns = perf_counter_ns()  # T1: immediately before Docker exec.
         _, stream = container.exec_run(cmd, detach=False)
 
         for data in stream:
@@ -683,6 +686,17 @@ def processReqs(jsonfile, before):
         contExecRunLock.acquire()
         contsPerFunct[tmpInvokedFun].append(container)
         contExecRunLock.release()
+
+    execLogger.info(
+        "Preparation timing: function=%s reqID=%s attempt=%s "
+        "T0_ns=%d T1_ns=%d preparation_ms=%.3f",
+        invokedFun,
+        reqID,
+        tot_cont_hash,
+        received_ns,
+        dispatched_ns,
+        (dispatched_ns - received_ns) / 1_000_000,
+    )
 
     delta = after - before
     if jsonfile["attributes"].get("branch") != None:
