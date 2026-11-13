@@ -520,6 +520,23 @@ def callback(message: pubsub_v1.subscriber.message.Message) -> None:
         thread2.start()
 
 
+def read_handler_entry_ns(output, function_name, req_id):
+    """Read T2 from this Docker exec's output, matching its worker and request."""
+    prefix = f"Handler entry: function={function_name} reqID={req_id} T2_ns="
+    matches = [
+        line[len(prefix):]
+        for line in output.decode("utf-8", errors="replace").splitlines()
+        if line.startswith(prefix)
+    ]
+    if len(matches) != 1:
+        return None
+    try:
+        entered_ns = int(matches[0])
+    except ValueError:
+        return None
+    return entered_ns if entered_ns >= 0 else None
+
+
 def processReqs(jsonfile, before, received_ns):
     tot_cont_hash = uuid.uuid4().hex
     global adaptiveConcurrency
@@ -585,6 +602,7 @@ def processReqs(jsonfile, before, received_ns):
     # These containers are then stopped by the thread
     # TO enable it , just remove the line what sets conts = {}
     # conts = {} #THis line can be removed to allow reusing containers
+    handler_output = bytearray()  # Keep chunks together until execution finishes.
     execution_complete = 0
     localcontsPerFunct = contsPerFunct.copy()
     if tmpInvokedFun in localcontsPerFunct.keys():
@@ -633,6 +651,7 @@ def processReqs(jsonfile, before, received_ns):
                 stream=True,
             )
             for data in stream:
+                handler_output.extend(data)
                 execLogger.info(str(datetime.datetime.now()))
                 execLogger.info(str(invokedFun))
                 if isinstance(data, str):
@@ -670,6 +689,7 @@ def processReqs(jsonfile, before, received_ns):
         cmd = "python3 /app/main.py '" + str(jsonfile).replace("'", '"') + "' " + reqID
         dispatched_ns = perf_counter_ns()  # T1: immediately before Docker exec.
         _, stream = container.exec_run(cmd, detach=False)
+        handler_output = stream
 
         for data in stream:
             execLogger.info(str(datetime.datetime.now()))
@@ -687,15 +707,26 @@ def processReqs(jsonfile, before, received_ns):
         contsPerFunct[tmpInvokedFun].append(container)
         contExecRunLock.release()
 
+    entered_ns = read_handler_entry_ns(handler_output, invokedFun, reqID)
+    preparation_ms = python_startup_ms = startup_ms = "unavailable"
+    if received_ns <= dispatched_ns:
+        preparation_ms = f"{(dispatched_ns - received_ns) / 1_000_000:.3f}"
+        if entered_ns is not None and dispatched_ns <= entered_ns:
+            python_startup_ms = f"{(entered_ns - dispatched_ns) / 1_000_000:.3f}"
+            startup_ms = f"{(entered_ns - received_ns) / 1_000_000:.3f}"
     execLogger.info(
-        "Preparation timing: function=%s reqID=%s attempt=%s "
-        "T0_ns=%d T1_ns=%d preparation_ms=%.3f",
+        "Startup timing: function=%s reqID=%s attempt=%s "
+        "T0_ns=%d T1_ns=%d T2_ns=%s preparation_ms=%s "
+        "python_startup_ms=%s startup_ms=%s",
         invokedFun,
         reqID,
         tot_cont_hash,
         received_ns,
         dispatched_ns,
-        (dispatched_ns - received_ns) / 1_000_000,
+        entered_ns if entered_ns is not None else "unavailable",
+        preparation_ms,
+        python_startup_ms,
+        startup_ms,
     )
 
     delta = after - before
