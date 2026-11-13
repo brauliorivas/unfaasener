@@ -1,4 +1,5 @@
 import copy
+import csv
 import datetime
 from datetime import timedelta
 import docker
@@ -86,6 +87,7 @@ msgQueue = []  # queue of msgIDs used to enforce execution order
 activeThreads = []
 activeThreadCheckLock = Lock()
 contExecRunLock = Lock()
+startupMeasurementsLock = Lock()
 activeContainerSearchList = {}  # function -> list of container
 contsPerFunct = {}
 
@@ -537,6 +539,24 @@ def read_handler_entry_ns(output, function_name, req_id):
     return entered_ns if entered_ns >= 0 else None
 
 
+def write_startup_measurement(record):
+    """Append a timing record after execution; serialize writes from agent threads."""
+    path = Path(__file__).resolve().parent / "data" / "startupMeasurements.csv"
+    try:
+        with startupMeasurementsLock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", newline="", encoding="utf-8") as output:
+                writer = csv.DictWriter(output, fieldnames=list(record))
+                if output.tell() == 0:
+                    writer.writeheader()
+                writer.writerow(record)
+    except OSError:
+        execLogger.exception(
+            "Could not save startup measurement: function=%s reqID=%s attempt=%s",
+            record["function"], record["reqID"], record["attempt"],
+        )
+
+
 def processReqs(jsonfile, before, received_ns):
     tot_cont_hash = uuid.uuid4().hex
     global adaptiveConcurrency
@@ -728,6 +748,25 @@ def processReqs(jsonfile, before, received_ns):
         python_startup_ms,
         startup_ms,
     )
+
+    if entered_ns is None:
+        measurement_status = "excluded_missing_T2"
+    elif not received_ns <= dispatched_ns <= entered_ns:
+        measurement_status = "excluded_invalid_order"
+    else:
+        measurement_status = "valid"
+    write_startup_measurement({
+        "function": invokedFun,
+        "reqID": reqID,
+        "attempt": tot_cont_hash,
+        "T0_ns": received_ns,
+        "T1_ns": dispatched_ns,
+        "T2_ns": entered_ns,
+        "preparation_ms": preparation_ms if preparation_ms != "unavailable" else None,
+        "python_startup_ms": python_startup_ms if python_startup_ms != "unavailable" else None,
+        "startup_ms": startup_ms if startup_ms != "unavailable" else None,
+        "status": measurement_status,
+    })
 
     delta = after - before
     if jsonfile["attributes"].get("branch") != None:
