@@ -1,27 +1,28 @@
+import configparser
 import copy
 import csv
 import datetime
-from datetime import timedelta
-import docker
-from google.cloud import datastore, functions_v1, pubsub_v1
-from google.cloud.pubsub_v1.subscriber import exceptions as sub_exceptions
 import json
-import configparser
+import logging
+import math
 import os
-from pathlib import Path
-import psutil
+import shlex
 import subprocess
 import sys
-from threading import Thread, Lock
-from time import perf_counter_ns, sleep
 import uuid
-import wget
+from datetime import timedelta
+from pathlib import Path
+from threading import Lock, Thread
+from time import perf_counter_ns, sleep
 from zipfile import ZipFile
-import shlex
-import math
+
+import docker
 import numpy as np
 import pandas as pd
-import logging
+import psutil
+import wget
+from google.cloud import datastore, functions_v1, pubsub_v1
+from google.cloud.pubsub_v1.subscriber import exceptions as sub_exceptions
 
 
 def setup_logger(name, logFile, level=logging.INFO):
@@ -115,10 +116,7 @@ def getUtilFile():
         util_array = util_array.astype(float)
         logger.info(str(datetime.datetime.now()))
         logger.info(
-            "last n utils: = {}, with mean of = {}".format(
-                (util_array[-util_window_param:]),
-                (np.mean(util_array[-util_window_param:])),
-            )
+            f"last n utils: = {util_array[-util_window_param:]}, with mean of = {np.mean(util_array[-util_window_param:])}"
         )
         return np.mean(util_array[-util_window_param:])
     else:
@@ -142,16 +140,14 @@ def adjustMU():
     quantizationList = [0.33, 0.66, 1]
     quantized_mu = float(min(quantizationList, key=lambda x: abs(x - newMU)))
     logger.info(
-        "Delta Latency = {}, Average Util = {},  New mu factor = {}, quantized mu: {}".format(
-            sumDeltaLat, avgUtil, newMU, quantized_mu
-        )
+        f"Delta Latency = {sumDeltaLat}, Average Util = {avgUtil},  New mu factor = {newMU}, quantized mu: {quantized_mu}"
     )
     logger.info(str(datetime.datetime.now()))
     changedFlag = 0
     if float(muFactor) != quantized_mu:
         changedFlag = 1
         logger.info(
-            "Changing mu factor from {}, to = {}".format(float(muFactor), quantized_mu)
+            f"Changing mu factor from {float(muFactor)}, to = {quantized_mu}"
         )
         rankerConfig["muFactor"] = str(quantized_mu)
         muFactor = quantized_mu
@@ -165,17 +161,9 @@ def adjustMU():
         command = "cd " + schedulerPath + "; python3 rpsCIScheduler.py forced &"
         os.system(command)
         logger.info(str(datetime.datetime.now()))
-        logger.info("Changed mu factor to = {}".format(quantized_mu))
+        logger.info(f"Changed mu factor to = {quantized_mu}")
     logger.info(
-        "mu: {}, quantized_mu: {}, changed: {}, timestamp: {}, average_util: {}, parameter: {}, delta_latency: {}".format(
-            newMU,
-            quantized_mu,
-            changedFlag,
-            (datetime.datetime.now()),
-            avgUtil,
-            funcitonParam,
-            sumDeltaLat,
-        )
+        f"mu: {newMU}, quantized_mu: {quantized_mu}, changed: {changedFlag}, timestamp: {datetime.datetime.now()}, average_util: {avgUtil}, parameter: {funcitonParam}, delta_latency: {sumDeltaLat}"
     )
 
 
@@ -234,7 +222,7 @@ def flushExecutionDurations():
 
 
 def Datastore_function(recordsCounter):
-    print("Datastore_function invoked with {}".format(recordsCounter))
+    print(f"Datastore_function invoked with {recordsCounter}")
     global datastore_client
     # for removing the previous stored logs
     query = datastore_client.query(kind="vmLogs")
@@ -526,7 +514,7 @@ def read_handler_entry_ns(output, function_name, req_id):
     """Read T2 from this Docker exec's output, matching its worker and request."""
     prefix = f"Handler entry: function={function_name} reqID={req_id} T2_ns="
     matches = [
-        line[len(prefix):]
+        line[len(prefix) :]
         for line in output.decode("utf-8", errors="replace").splitlines()
         if line.startswith(prefix)
     ]
@@ -553,7 +541,9 @@ def write_startup_measurement(record):
     except OSError:
         execLogger.exception(
             "Could not save startup measurement: function=%s reqID=%s attempt=%s",
-            record["function"], record["reqID"], record["attempt"],
+            record["function"],
+            record["reqID"],
+            record["attempt"],
         )
 
 
@@ -613,7 +603,7 @@ def processReqs(jsonfile, before, received_ns):
 
     try:
         subprocess.check_output(
-            shlex.split(("docker image inspect name:" + invokedFun))
+            shlex.split("docker image inspect name:" + invokedFun)
         ).decode("utf-8")
     except subprocess.CalledProcessError:
         containerize(invokedFun)
@@ -640,7 +630,7 @@ def processReqs(jsonfile, before, received_ns):
     if len(conts) != 0:
         for cont in conts:
             contExecRunLock.acquire()
-            if tmpInvokedFun in activeContainerSearchList.keys():
+            if tmpInvokedFun in activeContainerSearchList:
                 if cont not in activeContainerSearchList[tmpInvokedFun]:
                     activeContainerSearchList[tmpInvokedFun].append(cont)
                     contExecRunLock.release()
@@ -755,18 +745,24 @@ def processReqs(jsonfile, before, received_ns):
         measurement_status = "excluded_invalid_order"
     else:
         measurement_status = "valid"
-    write_startup_measurement({
-        "function": invokedFun,
-        "reqID": reqID,
-        "attempt": tot_cont_hash,
-        "T0_ns": received_ns,
-        "T1_ns": dispatched_ns,
-        "T2_ns": entered_ns,
-        "preparation_ms": preparation_ms if preparation_ms != "unavailable" else None,
-        "python_startup_ms": python_startup_ms if python_startup_ms != "unavailable" else None,
-        "startup_ms": startup_ms if startup_ms != "unavailable" else None,
-        "status": measurement_status,
-    })
+    write_startup_measurement(
+        {
+            "function": invokedFun,
+            "reqID": reqID,
+            "attempt": tot_cont_hash,
+            "T0_ns": received_ns,
+            "T1_ns": dispatched_ns,
+            "T2_ns": entered_ns,
+            "preparation_ms": preparation_ms
+            if preparation_ms != "unavailable"
+            else None,
+            "python_startup_ms": python_startup_ms
+            if python_startup_ms != "unavailable"
+            else None,
+            "startup_ms": startup_ms if startup_ms != "unavailable" else None,
+            "status": measurement_status,
+        }
+    )
 
     delta = after - before
     if jsonfile["attributes"].get("branch") != None:
@@ -776,7 +772,7 @@ def processReqs(jsonfile, before, received_ns):
         )
         executionDurations[invokedFun] = {}
 
-    if (invokedFun + str(reqID)) in executionDurations.keys():
+    if (invokedFun + str(reqID)) in executionDurations:
         newHash = uuid.uuid4().hex
         invokedFun = str(invokedFun) + ":fanout:" + str(newHash) + str(reqID)
         executionDurations[invokedFun] = {}
@@ -785,14 +781,14 @@ def processReqs(jsonfile, before, received_ns):
         executionDurations[invokedFun] = {}
 
     executionDurations[invokedFun]["duration"] = str(((delta).total_seconds()) * 1000)
-    if tmpInvokedFun not in cacheDurations.keys():
+    if tmpInvokedFun not in cacheDurations:
         cacheDurations[tmpInvokedFun] = []
         cacheDurations[tmpInvokedFun].append(float(((delta).total_seconds()) * 1000))
     else:
         cacheDurations[tmpInvokedFun].append(float(((delta).total_seconds()) * 1000))
     # Added for adaptive concurrency
     if adaptiveConcurrency == 1:
-        if tmpInvokedFun not in allDurationsAvg.keys():
+        if tmpInvokedFun not in allDurationsAvg:
             allDurationsAvg[tmpInvokedFun] = float(((delta).total_seconds()) * 1000)
         else:
             latParam = 0.8
@@ -834,7 +830,7 @@ with subscriber:
         streaming_pull_future.result()
     except Exception as e:
         print(
-            f"Listening for messages on {subscription_path} threw an exception: {e.__class__}, {repr(e)}."
+            f"Listening for messages on {subscription_path} threw an exception: {e.__class__}, {e!r}."
         )
         streaming_pull_future.cancel()
         streaming_pull_future.result()
