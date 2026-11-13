@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 import datetime
 import requests 
@@ -21,11 +22,17 @@ PROJECT_ID = '***'
 DSclient = datastore.Client()
 
 def censor(event, context):
+    handler_entered_ns = perf_counter_ns()
     routingData = (event['attributes'])['routing']
     reqID = (event['attributes'])['reqID']
     fileName = (json.loads(base64.b64decode(event['data']).decode('utf-8')))['data']['convertedFileName']
     indexes = (json.loads(base64.b64decode(event['data']).decode('utf-8')))['data']['indexes']
     Text2SpeechCensoringWorkflow_Censor(fileName, indexes, reqID)
+    print(
+        f"Handler entry: function=Text2SpeechCensoringWorkflow_Censor "
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
 
 
 def Text2SpeechCensoringWorkflow_Censor(fileName, indexes, reqID):

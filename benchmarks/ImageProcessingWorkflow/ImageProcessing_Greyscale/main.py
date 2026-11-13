@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 import datetime
 import requests 
@@ -22,6 +23,7 @@ DSclient = datastore.Client()
 
 
 def greyscale(event, context):
+    handler_entered_ns = perf_counter_ns()
     routingData = (event['attributes'])['routing']
     routing = routingData[5]
     fileName = (json.loads(base64.b64decode(event['data']).decode('utf-8')))['data']['imageName']
@@ -48,6 +50,11 @@ def greyscale(event, context):
       publish_future = publisher.publish(topic_path, data=message_bytes, reqID = (event['attributes'])['reqID'], publishTime = str(datetime.datetime.utcnow()), identifier = msgID, msgSize = str(getsizeof(message2send)), invokedFunction = invokedFunction, routing = routingData.encode('utf-8'))
       publish_future.result()
     logging.warning((event['attributes'])['reqID'])
+    print(
+        f"Handler entry: function=ImageProcessing_Greyscale "
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
 
 
 def ImageProcessing_Greyscale(fileName):

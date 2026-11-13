@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 import datetime
 import requests 
@@ -19,6 +20,7 @@ PROJECT_ID = '***'
 DSclient = datastore.Client()
 
 def compress(event, context):
+    handler_entered_ns = perf_counter_ns()
     routingData = (event['attributes'])['routing']
     reqID = (event['attributes'])['reqID']
     routing = routingData[5]
@@ -46,6 +48,11 @@ def compress(event, context):
       publish_future.result()
 
     logging.warning(str(reqID))
+    print(
+        f"Handler entry: function=Text2SpeechCensoringWorkflow_Compression "
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
 
 
 def Text2SpeechCensoringWorkflow_Compression(fileName,reqID):

@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 from io import BytesIO
 import datetime
@@ -20,6 +21,7 @@ PROJECT_ID = '***'
 DSclient = datastore.Client()
 
 def convert(event, context):
+    handler_entered_ns = perf_counter_ns()
     routingData = (event['attributes'])['routing']
     reqID = (event['attributes'])['reqID']
     routing = routingData[4]
@@ -68,4 +70,9 @@ def convert(event, context):
       publish_future.result()
 
     logging.warning((event['attributes'])['reqID'])
+    print(
+        f"Handler entry: function=Text2SpeechCensoringWorkflow_Conversion "
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
 

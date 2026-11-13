@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 from sklearn import datasets
 import base64
 import json
@@ -20,6 +21,7 @@ PROJECT_ID = '***'
 DSclient = datastore.Client()
 
 def getInput(request):
+    handler_entered_ns = perf_counter_ns()
     routingKey = DSclient.key("routingDecision", "RegressionTuningWorkflow")
     routingEntity = DSclient.get(key=routingKey)
     active = routingEntity["active"]
@@ -95,4 +97,9 @@ def getInput(request):
 
     executionID = request.headers["Function-Execution-Id"]
     logging.warning(str(reqID))
+    print(
+        f"Handler entry: function=RegressionTuning_getInput "
+        f"reqID={reqID} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
     return executionID

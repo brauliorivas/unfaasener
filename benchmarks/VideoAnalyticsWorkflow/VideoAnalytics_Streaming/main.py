@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 import datetime
 import json
@@ -22,6 +23,7 @@ def streaming(event, context):
          event (dict): Event payload.
          context (google.cloud.functions.Context): Metadata for the event.
     """
+    handler_entered_ns = perf_counter_ns()
     routing_data = event['attributes']['routing']
     routing = routing_data[2]
     req_id = event['attributes']['reqID']
@@ -60,6 +62,11 @@ def streaming(event, context):
         )
     publish_future.result()
     logging.warning(req_id)
+    print(
+        f"Handler entry: function=VideoAnalytics_Streaming "
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
 
 # This function resized the specified video.
 def VideoAnalytics_Streaming(filename, req_id):

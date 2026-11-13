@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 import datetime
 import io
@@ -65,11 +66,17 @@ def recognition(event, context):
          event (dict): Event payload.
          context (google.cloud.functions.Context): Metadata for the event.
     """
+    handler_entered_ns = perf_counter_ns()
     routing_data = event['attributes']['routing']
     routing = routing_data[4]
     req_id = event['attributes']['reqID']
     image_name = json.loads(base64.b64decode(event['data']).decode('utf-8'))['data']['imageName']
     VideoAnalytics_Recognition(image_name, req_id)
+    print(
+        f"Handler entry: function=VideoAnalytics_Recognition "
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
 
 
 def VideoAnalytics_Recognition(image_name, req_id):

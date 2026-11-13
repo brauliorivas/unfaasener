@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 import datetime
 import requests 
@@ -29,6 +30,7 @@ PROJECT_ID = '***'
 DSclient = datastore.Client()
 
 def trainMain(event, context):
+    handler_entered_ns = perf_counter_ns()
     routingData = (event['attributes'])['routing']
     routing = routingData[4]
     reqID = (event['attributes'])['reqID']
@@ -54,6 +56,11 @@ def trainMain(event, context):
         publish_future.result()
 
     logging.warning((event['attributes'])['reqID'])
+    print(
+        f"Handler entry: function=RegressionTuning_secondModel "
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
 
 
 

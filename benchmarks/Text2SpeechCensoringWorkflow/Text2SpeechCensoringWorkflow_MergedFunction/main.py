@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 from flask import escape
 from google.cloud import datastore
@@ -14,6 +15,7 @@ publisher = pubsub_v1.PublisherClient()
 PROJECT_ID = '***'
 
 def checking(event, context):
+    handler_entered_ns = perf_counter_ns()
     datastore_client = datastore.Client()
     kind = "Merging"
     name = ( (event['attributes'])['branchName'] ) + ( (event['attributes'])['reqID'] )
@@ -61,6 +63,11 @@ def checking(event, context):
         datastore_client.put(merge)
 
     logging.warning((event['attributes'])['reqID'] +"*"+(event['attributes'])['branch'] )
+    print(
+        f"Handler entry: function=Text2SpeechCensoringWorkflow_MergedFunction "
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
     
   
 

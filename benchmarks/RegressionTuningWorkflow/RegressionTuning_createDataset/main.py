@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 from sklearn import datasets
 import base64
@@ -22,6 +23,7 @@ PROJECT_ID = '***'
 DSclient = datastore.Client()
 
 def create(event, context):
+     handler_entered_ns = perf_counter_ns()
      routingData = (event['attributes'])['routing']
      firstRouting = routingData[2]
      secondRouting = routingData[3]
@@ -62,6 +64,11 @@ def create(event, context):
           publish_future.result()
 
      logging.warning((event['attributes'])['reqID'])
+     print(
+         f"Handler entry: function=RegressionTuning_createDataset "
+         f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+         flush=True,
+     )
 
 
 def create_artificial_dataset(n_samples, reqID):

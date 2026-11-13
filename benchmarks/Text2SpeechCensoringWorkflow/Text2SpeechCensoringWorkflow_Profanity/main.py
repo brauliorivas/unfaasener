@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 from io import BytesIO
 import datetime
@@ -19,6 +20,7 @@ publisher = pubsub_v1.PublisherClient()
 PROJECT_ID = '***'
 DSclient = datastore.Client()
 def detect(event, context):
+    handler_entered_ns = perf_counter_ns()
     routingData = (event['attributes'])['routing']
     reqID = (event['attributes'])['reqID']
     routing = routingData[5]
@@ -46,6 +48,11 @@ def detect(event, context):
       publish_future.result()
 
     logging.warning((event['attributes'])['reqID'])
+    print(
+        f"Handler entry: function=Text2SpeechCensoringWorkflow_Profanity "
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
 
 def Text2SpeechCensoringWorkflow_Profanity(message):
     result = extract_indexes(filter(message))

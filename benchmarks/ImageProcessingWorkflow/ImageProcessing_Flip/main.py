@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 import datetime
 import requests 
@@ -32,6 +33,7 @@ def flip(event, context):
     # print("messageSize:{}".format((event['attributes'])['msgSize']))
     # print("publishedTime:{},identifier:{},messageSize:{}".format((event['attributes'])['publishTime'], (event['attributes'])['identifier'], (event['attributes'])['msgSize']))
     # print(base64.b64decode(event['data']).decode('utf-8'))
+    handler_entered_ns = perf_counter_ns()
     routingData = (event['attributes'])['routing']
     routing = routingData[2]
     reqID = (event['attributes'])['reqID']
@@ -60,6 +62,11 @@ def flip(event, context):
       publish_future.result()
 
     logging.warning((event['attributes'])['reqID'])
+    print(
+        f"Handler entry: function=ImageProcessing_Flip "
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
 
 
 def ImageProcessing_Flip(fileName, reqID):

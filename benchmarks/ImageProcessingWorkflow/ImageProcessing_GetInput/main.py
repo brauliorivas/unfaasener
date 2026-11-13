@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 import json
 import datetime
@@ -27,6 +28,7 @@ def get(request):
         Response object using
         `make_response <http://flask.pocoo.org/docs/1.0/api/#flask.Flask.make_response>`.
     """
+    handler_entered_ns = perf_counter_ns()
     routingKey = DSclient.key("routingDecision", "ImageProcessingWorkflow")
     routingEntity = DSclient.get(key=routingKey)
     active = routingEntity["active"]
@@ -109,4 +111,9 @@ def get(request):
 
     executionID = request.headers["Function-Execution-Id"]
     logging.warning(str(reqID))
+    print(
+        f"Handler entry: function=ImageProcessing_GetInput "
+        f"reqID={reqID} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
     return executionID

@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 import datetime
 import requests 
@@ -22,6 +23,7 @@ DSclient = datastore.Client()
 
 
 def rotate(event, context):
+    handler_entered_ns = perf_counter_ns()
     routingData = (event['attributes'])['routing']
     routing = routingData[3]
     fileName = (json.loads(base64.b64decode(event['data']).decode('utf-8')))['data']['imageName']
@@ -49,6 +51,11 @@ def rotate(event, context):
       publish_future.result()
 
     logging.warning((event['attributes'])['reqID'])
+    print(
+        f"Handler entry: function=ImageProcessing_Rotate "
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
 
 
 def ImageProcessing_Rotate(fileName):

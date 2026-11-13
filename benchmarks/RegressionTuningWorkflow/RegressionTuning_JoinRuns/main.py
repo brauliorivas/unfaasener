@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 import datetime
 import requests 
@@ -26,6 +27,7 @@ PROJECT_ID = '***'
 DSclient = datastore.Client()
 
 def join(event, context):
+    handler_entered_ns = perf_counter_ns()
     routingData = (event['attributes'])['routing']
     reqID = (event['attributes'])['reqID']
 #     routing = int(routingData[4])
@@ -57,5 +59,10 @@ def join(event, context):
         if (reqID) in (blob.name):
             blob = bucket.blob(blob.name)
             blob.delete()
+    print(
+        f"Handler entry: function=RegressionTuning_JoinRuns "
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
 
 

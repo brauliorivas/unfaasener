@@ -1,3 +1,4 @@
+from time import perf_counter_ns
 import base64
 import json
 import datetime
@@ -27,6 +28,7 @@ def get(request):
         Response object using
         `make_response <http://flask.pocoo.org/docs/1.0/api/#flask.Flask.make_response>`.
     """
+    handler_entered_ns = perf_counter_ns()
     reqID = uuid.uuid4().hex
     # merging_key = DSclient.key("Merging", "Text2SpeechCensoringWorkflow_Censor")
     # mergingEntity = DSclient.get(key=merging_key)
@@ -140,6 +142,11 @@ def get(request):
 
     logging.warning(str(reqID))
     executionID = request.headers["Function-Execution-Id"]
+    print(
+        f"Handler entry: function=Text2SpeechCensoringWorkflow_GetInput "
+        f"reqID={reqID} T2_ns={handler_entered_ns}",
+        flush=True,
+    )
     return executionID
     
 
