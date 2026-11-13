@@ -7,7 +7,22 @@ authors = [
     { email = "brauliorivas2004@gmail.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "criticalpath>=0.1.5",
+    "docker>=7.2.0",
+    "gekko>=1.3.3",
+    "google-cloud>=0.34.0",
+    "google-cloud-datastore>=2.27.1",
+    "google-cloud-functions>=1.25.0",
+    "google-cloud-monitoring>=2.32.0",
+    "google-cloud-pubsub>=2.44.0",
+    "mip>=2.0.2",
+    "numpy>=2.5.4",
+    "pandas>=3.1.1",
+    "psutil>=7.2.2",
+    "scipy>=1.18.1",
+    "wget>=3.2",
+]
 
 [project.scripts]
 unfaasener = "unfaasener:main"
