@@ -71,7 +71,7 @@ if ! command -v julia >/dev/null; then
 fi
 
 if [[ ! -d "$HOME/unfaasener" ]]; then
-    git clone https://github.com/brauliorivas/unfaasener.git "$HOME/unfaasener"
+    git clone --branch research https://github.com/brauliorivas/unfaasener.git "$HOME/unfaasener"
 fi
 mkdir -p "$HOME/unfaasener/scheduler/key" "$HOME/unfaasener/host-agents/execution-agent"
 REMOTE
