@@ -125,6 +125,82 @@ These scripts replace `offload-host.sh` and use `~/unfaasener` on the remote hos
 
 Only `--initialize` runs the reset steps copied from `initialDeploy.sh`. No automatic warm-up requests are sent. The original log collector still needs completed cloud executions as input; prepare those before starting a fresh experiment. Normal scheduling can update routing after startup.
 
-Wait for workflow requests and scheduling work to finish before stopping. Stop sends termination signals to the saved agents and retains containers, images and experiment data. Logs append to `~/unfaasener/scheduler/logs/initialDeploy.log`; view them with SSH/tail when needed.
+Wait for workflow requests and scheduling work to finish before stopping. Stop sends termination signals to the saved agents and retains containers, images and experiment data. Logs append to `~/unfaasener/scheduler/logs/initialDeploy.log`.
+
+### Watching logs on the remote host
+
+After SSH'ing into the host, run any of these commands directly there. Each shows the last 100 lines and follows new output. Press `Ctrl+C` to stop watching; the agents keep running.
+
+Watch the combined agent output, including Julia solver output and errors:
+
+```bash
+tail -n 100 -F ~/unfaasener/scheduler/logs/initialDeploy.log
+```
+
+Watch function output and startup timing records:
+
+```bash
+tail -n 100 -F ~/unfaasener/host-agents/execution-agent/logs/executionLogs.log
+```
+
+Watch only the combined T0/T1/T2 timing records:
+
+```bash
+tail -n 100 -F ~/unfaasener/host-agents/execution-agent/logs/executionLogs.log | grep --line-buffered 'Startup timing:'
+```
+
+`tail -F` keeps waiting if the log file has not been created yet and follows it if it is recreated.
 
 For request verification, see [Manual request verification](docs/manual-request-verification.md).
+
+
+### Sending requests for one experiment
+
+From the repository root, with `gcloud` logged into an account that can invoke
+GetInput and read its logs, send one request:
+
+```bash
+python3 workflow_requests.py --run runs/image-test-001 --image test.png
+```
+
+The first call creates the run folder. Reusing `--run runs/image-test-001` sends
+another request belonging to that same experiment. Use a different folder for a
+new experiment. The image must already exist in the input bucket.
+
+Each run has a `run.json` with its unique run ID and endpoint settings, plus one
+`requests/<submission_id>.json` per HTTP submission. Each request record stores
+the input, submission/response times, HTTP execution ID, and workflow `reqID`.
+The command looks up the workflow ID in GetInput logs; it does not wait for the
+final image or collect the host timing CSV. `submitted` means HTTP submission,
+not workflow completion. Generated `runs/` folders are ignored by Git.
+
+For Python callers, import the same functions:
+
+```python
+from workflow_requests import create_run, send_request, resolve_request_id
+
+run = create_run("runs/image-test-002")  # Once per experiment; requires a new folder.
+request = send_request(run, {"message": "test.png"})
+request = resolve_request_id(run, request["submission_id"])
+print(request["reqID"])
+```
+
+A future sequential runner or trace replay can reuse `send_request()` for every
+submission in the same run. ID lookup is separate so replay can resolve IDs
+after sending. `send_request(..., identity_token=token)` accepts a caller-managed
+fresh token to avoid invoking `gcloud` for authentication on every send. Tokens
+are not saved. Sending still waits for the HTTP response, so a replay scheduler
+must dispatch concurrent calls when request timings overlap.
+
+If log lookup times out (`reqID` remains `null`, CLI exit code 2), retry only the
+lookup using the printed submission ID:
+
+```bash
+python3 workflow_requests.py --run runs/image-test-001 --resolve SUBMISSION_ID
+```
+
+HTTP failures and uncertain submissions are preserved in their request files.
+The script never automatically resends a request: a network timeout can happen
+after GCP accepted it. `create_run()` also accepts `project`, `region`, and
+`function` keyword arguments for another compatible Gen 1 HTTP entry point that
+returns its execution ID and emits the same handler-entry log format.
