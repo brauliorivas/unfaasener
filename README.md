@@ -154,53 +154,114 @@ tail -n 100 -F ~/unfaasener/host-agents/execution-agent/logs/executionLogs.log |
 For request verification, see [Manual request verification](docs/manual-request-verification.md).
 
 
-### Sending requests for one experiment
+### Running the 100-request benchmark
 
-From the repository root, with `gcloud` logged into an account that can invoke
-GetInput and read its logs, send one request:
-
-```bash
-python3 workflow_requests.py --run runs/image-test-001 --image test.png
-```
-
-The first call creates the run folder. Reusing `--run runs/image-test-001` sends
-another request belonging to that same experiment. Use a different folder for a
-new experiment. The image must already exist in the input bucket.
-
-Each run has a `run.json` with its unique run ID and endpoint settings, plus one
-`requests/<submission_id>.json` per HTTP submission. Each request record stores
-the input, submission/response times, HTTP execution ID, and workflow `reqID`.
-The command looks up the workflow ID in GetInput logs; it does not wait for the
-final image or collect the host timing CSV. `submitted` means HTTP submission,
-not workflow completion. Generated `runs/` folders are ignored by Git.
-
-For Python callers, import the same functions:
-
-```python
-from workflow_requests import create_run, send_request, resolve_request_id
-
-run = create_run("runs/image-test-002")  # Once per experiment; requires a new folder.
-request = send_request(run, {"message": "test.png"})
-request = resolve_request_id(run, request["submission_id"])
-print(request["reqID"])
-```
-
-A future sequential runner or trace replay can reuse `send_request()` for every
-submission in the same run. ID lookup is separate so replay can resolve IDs
-after sending. `send_request(..., identity_token=token)` accepts a caller-managed
-fresh token to avoid invoking `gcloud` for authentication on every send. Tokens
-are not saved. Sending still waits for the HTTP response, so a replay scheduler
-must dispatch concurrent calls when request timings overlap.
-
-If log lookup times out (`reqID` remains `null`, CLI exit code 2), retry only the
-lookup using the printed submission ID:
+Run the sender on your computer, with `gcloud` logged in and SSH access to the
+prepared host. The account needs function invocation, log reading and bucket
+listing access. The image must already exist in the input bucket.
 
 ```bash
-python3 workflow_requests.py --run runs/image-test-001 --resolve SUBMISSION_ID
+python3 benchmark.py --host brivasab@pc823.emulab.net --run runs/image-100
 ```
 
-HTTP failures and uncertain submissions are preserved in their request files.
-The script never automatically resends a request: a network timeout can happen
-after GCP accepted it. `create_run()` also accepts `project`, `region`, and
-`function` keyword arguments for another compatible Gen 1 HTTP entry point that
-returns its execution ID and emits the same handler-entry log format.
+Defaults: 100 sequential ImageProcessing requests, `test.png`, checks every
+60 seconds, and a 1,200-second completion deadline per request. For a short check:
+
+```bash
+python3 benchmark.py --host brivasab@pc823.emulab.net --run runs/image-check --requests 2
+```
+
+The run folder must be new. It contains:
+
+- `config.json`: benchmark settings and sender versions.
+- `requests.json`: every submission, its workflow ID, route, final image and check time.
+- `measurements.csv`: all this run's timing rows, including failed workflows and excluded rows.
+- `summary.md`: completion/failure counts; statistics and sample-size estimates use only completed workflows.
+- `result.json`: whether the run finished or stopped early, and any error.
+
+The summary also estimates the valid startup measurements needed per worker for
+**95% confidence (5% significance level)** and a **±5% relative margin around the
+mean**. These are separate targets, configurable with `--confidence 0.95` and
+`--relative-margin 0.05`, and are printed in the report and saved in `config.json`.
+It uses `ceil((z × SD / (relative_margin × mean))²)` and takes the largest worker
+estimate as the target for a new run, assuming one valid observation per worker
+per workflow. This is a new run's total, not an additional count. Missing or
+excluded measurements may require more submissions. Insufficient or zero-variance
+pilot data is marked `N/A`, without an overall recommendation.
+
+The estimate assumes independent observations and comparable, stable conditions;
+it is approximate, not an exact guarantee or a power calculation for comparing
+systems. For the later four-state experiment, estimate each state separately.
+
+The loop sends one request, resolves its workflow ID, and checks for its final
+image. On a submission/check error, unresolved ID or completion deadline, it
+records that request's outcome and continues to the next. The configured count
+includes failed requests; the script never resends or replaces them. Network
+read timeouts during image checks still retry after the polling interval within
+the same deadline. Other request errors (including permission errors) are recorded
+as failed and advance the loop.
+
+`requests.json` preserves every request, status and error. The CSV retains all
+matching measurements, but the Markdown analysis excludes every row belonging
+to a workflow not marked `completed`. Failed/completion counts remain visible.
+A request marked failed or timed out may still finish later; moving on can
+therefore overlap with its remaining work. Outcomes are not rechecked afterward.
+`result.json` reports `completed` when the request loop and collection finish,
+even if individual requests failed. Interruptions and run-level errors such as
+failure to save/collect results still leave a partial run.
+
+Host preparation is the setup's responsibility. The benchmark does not inspect
+agent counts, scheduler settings, Docker state or running processes. It uses SSH
+only to read the measurement CSV at the end; it saves only rows matching this
+run's request IDs. It does not copy host logs.
+Images and containers are retained throughout the run. This is not yet the
+four-state comparison. Review `result.json` alongside the summary after a partial run.
+
+Reusable functions remain in `benchmark.py`: `send_request(config, payload)`,
+`check_completion(config, request_ids)` and `collect(config, folder, requests)`.
+The completion checker accepts a list and does not wait internally. A future
+trace sender can use the same functions with concurrent dispatch. The old
+single-request CLI, `workflow_requests.py`, has been removed.
+
+#### Configuring a fixed route or restoring normal operation
+
+Run these commands from your computer only after the current benchmark and
+outstanding workflows have finished. They restart agents; do not use them during
+a run. `start.sh` remains the normal UnFaaSener startup script, unchanged.
+
+```bash
+# GetInput in GCP, all five workers on the host.
+./configuration.sh brivasab@pc823.emulab.net --route 0AAAAA
+
+# GetInput in GCP, Flip on the host, the other four workers in GCP.
+./configuration.sh brivasab@pc823.emulab.net --route 0A0000
+
+# Restore the saved settings and start normal UnFaaSener operation.
+./configuration.sh brivasab@pc823.emulab.net --reset
+```
+
+Route positions are GetInput, Flip, Rotate, Filter, Greyscale and Resize. The
+first character must be `0`; the others may be `0` (GCP) or `A` (this host).
+This script supports the existing single-host ImageProcessing setup.
+
+`--route` stops the normal agents using `stop.sh`, waits for the old processes
+and scheduler to exit, and writes the selected route to all four Datastore
+routing fields. It disables adaptive concurrency, fixes `mufactor=1`, and starts
+only the execution agent. It preserves images and measurement files. UnFaaSener's
+existing CPU-overload fallback can still forward a worker to GCP.
+
+Before the first route change, it saves the previous routing and scheduler
+configuration in `~/.unfaasener-benchmark-backup.json` on the host. Further route
+changes keep that original backup. It also recognizes the backup from the earlier
+manual setup. If setup fails after saving, the backup remains available for reset.
+
+`--reset` restores the snapshot and calls the existing `start.sh` without
+`--initialize`. The normal scheduler can then update routing again. Reset means
+restore the saved values, not replace them with assumed paper defaults. With no
+backup, it stops without changing anything. The backup is removed only after
+normal startup succeeds.
+
+The scripts use `~/unfaasener`, its virtual environment, project configuration
+and scheduler service-account key on the host. Keep `configuration.sh`,
+`start.sh` and `stop.sh` together locally. Check
+`~/unfaasener/scheduler/logs/initialDeploy.log` for agent startup output.
