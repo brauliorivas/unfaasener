@@ -218,13 +218,53 @@ def collect(config, folder, requests):
     (folder / "summary.md").write_text("\n".join(lines) + "\n")
 
 
+def run_one_workflow(config, record, save_progress):
+    """Submit one workflow, update its record as it progresses, and return the outcome."""
+    try:
+        deadline = time.monotonic() + config["timeout"]
+        record["execution_id"] = send_request(config, {"message": config["image"]})
+        record["status"] = "submitted"
+        save_progress()
+        while time.monotonic() < deadline:
+            if not record["reqID"]:
+                record.update(find_request(config, record["execution_id"]))
+
+            req_id = record["reqID"]
+            if req_id:
+                try:
+                    record.update(check_completion(config, [req_id])[req_id])
+                except (TimeoutError, URLError) as exc:
+                    if isinstance(exc, URLError) and not isinstance(exc.reason, TimeoutError):
+                        raise
+                    record["last_check_error"] = str(exc)
+                    record["last_check_error_at"] = now()
+                    print("Image check timed out; will check again within the workflow deadline.", flush=True)
+            save_progress()
+            if record["status"] == "completed":
+                break
+            time.sleep(min(config["poll_interval"], max(0, deadline - time.monotonic())))
+        else:
+            record["status"] = "not_completed_within_deadline" if record["reqID"] else "request_id_unresolved"
+            record["error"] = f"Workflow completion was not observed within {config['timeout']} seconds."
+    except Exception as exc:  # noqa: BLE001 -- Record this request's failure and continue.
+        record["status"] = "failed"
+        record["error"] = str(exc)
+    save_progress()
+    return record
+
+
 def run_benchmark(config, folder):
     """Run one sequential experiment. An existing folder is never overwritten."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=False)
     save(folder / "config.json", config)
     requests, error = [], None
-    save(folder / "requests.json", requests)
+    requests_path = folder / "requests.json"
+
+    def save_progress():
+        save(requests_path, requests)
+
+    save_progress()
     try:
         for index in range(config["requests"]):
             record = {
@@ -235,43 +275,8 @@ def run_benchmark(config, folder):
                 "status": "submitting",
             }
             requests.append(record)
-            save(folder / "requests.json", requests)
-            try:
-                deadline = time.monotonic() + config["timeout"]
-                record["execution_id"] = send_request(config, {"message": config["image"]})
-                record["status"] = "submitted"
-                save(folder / "requests.json", requests)
-                while time.monotonic() < deadline:
-                    if not record.get("reqID"):
-                        record.update(find_request(config, record["execution_id"]))
-                    if record.get("reqID"):
-                        try:
-                            record.update(
-                                check_completion(config, [record["reqID"]])[record["reqID"]]
-                            )
-                        except (TimeoutError, URLError) as exc:
-                            if isinstance(exc, URLError) and not isinstance(exc.reason, TimeoutError):
-                                raise
-                            record["last_check_error"] = str(exc)
-                            record["last_check_error_at"] = now()
-                            print("Image check timed out; will check again within the workflow deadline.", flush=True)
-                    save(folder / "requests.json", requests)
-                    if record["status"] == "completed":
-                        break
-                    time.sleep(
-                        min(config["poll_interval"], max(0, deadline - time.monotonic()))
-                    )
-                else:
-                    record["status"] = (
-                        "not_completed_within_deadline"
-                        if record["reqID"]
-                        else "request_id_unresolved"
-                    )
-                    record["error"] = f"Workflow completion was not observed within {config['timeout']} seconds."
-            except Exception as exc:  # noqa: BLE001 -- Record this request's failure and continue.
-                record["status"] = "failed"
-                record["error"] = str(exc)
-            save(folder / "requests.json", requests)
+            save_progress()
+            run_one_workflow(config, record, save_progress)
             print(
                 f"{index + 1}/{config['requests']} {record['status']}: {record['reqID'] or 'unknown request ID'}",
                 flush=True,
@@ -282,7 +287,7 @@ def run_benchmark(config, folder):
         if requests:
             requests[-1]["error"] = error
     finally:
-        save(folder / "requests.json", requests)
+        save_progress()
         if requests:
             try:
                 time.sleep(3)  # Allow the final handler output to reach the host CSV.
