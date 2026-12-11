@@ -225,43 +225,45 @@ single-request CLI, `workflow_requests.py`, has been removed.
 
 #### Configuring a fixed route or restoring normal operation
 
-Run these commands from your computer only after the current benchmark and
-outstanding workflows have finished. They restart agents; do not use them during
-a run. `start.sh` remains the normal UnFaaSener startup script, unchanged.
+Run these commands from your computer after the benchmark and any outstanding
+workflows have finished. `stop.sh --wait` signals the saved agents and waits
+for them and any outstanding scheduler processes to exit. A successful stop
+comes before changing settings so the scheduler cannot overwrite a fixed route.
 
 ```bash
 # GetInput in GCP, all five workers on the host.
-./configuration.sh brivasab@pc823.emulab.net --route 0AAAAA
+host=brivasab@pc823.emulab.net
+./stop.sh "$host" --wait &&
+    python3 configuration.py "$host" --route 0AAAAA &&
+    ./start.sh "$host" --fixed-route
 
-# GetInput in GCP, Flip on the host, the other four workers in GCP.
-./configuration.sh brivasab@pc823.emulab.net --route 0A0000
-
-# Restore the saved settings and start normal UnFaaSener operation.
-./configuration.sh brivasab@pc823.emulab.net --reset
+# After the run, restore the saved settings and start normal operation.
+./stop.sh "$host" --wait &&
+    python3 configuration.py "$host" --reset &&
+    ./start.sh "$host"
 ```
 
 Route positions are GetInput, Flip, Rotate, Filter, Greyscale and Resize. The
 first character must be `0`; the others may be `0` (GCP) or `A` (this host).
-This script supports the existing single-host ImageProcessing setup.
+Use `0A0000` to offload Flip alone in this single-host ImageProcessing setup.
 
-`--route` stops the normal agents using `stop.sh`, waits for the old processes
-and scheduler to exit, and writes the selected route to all four Datastore
-routing fields. It disables adaptive concurrency, fixes `mufactor=1`, and starts
-only the execution agent. It preserves images and measurement files. UnFaaSener's
-existing CPU-overload fallback can still forward a worker to GCP.
+`configuration.py --route` writes the route to all four Datastore routing fields,
+disables adaptive concurrency, and fixes `mufactor=1`. `start.sh --fixed-route`
+starts only the execution agent. UnFaaSener's existing CPU-overload fallback can
+still forward a worker to GCP.
 
 Before the first route change, it saves the previous routing and scheduler
 configuration in `~/.unfaasener-benchmark-backup.json` on the host. Further route
 changes keep that original backup. It also recognizes the backup from the earlier
 manual setup. If setup fails after saving, the backup remains available for reset.
 
-`--reset` restores the snapshot and calls the existing `start.sh` without
-`--initialize`. The normal scheduler can then update routing again. Reset means
-restore the saved values, not replace them with assumed paper defaults. With no
-backup, it stops without changing anything. The backup is removed only after
-normal startup succeeds.
+`configuration.py --reset` restores the saved settings and removes the snapshot
+after both the scheduler configuration and Datastore routing have been restored.
+It requires an existing snapshot. Running `start.sh` afterward starts the normal
+agents, so the scheduler can update routing again.
 
-The scripts use `~/unfaasener`, its virtual environment, project configuration
-and scheduler service-account key on the host. Keep `configuration.sh`,
-`start.sh` and `stop.sh` together locally. Check
+Keep `configuration.py` and `configuration_remote.py` together locally.
+`configuration.py` sends the helper over SSH to run in the
+host's `~/unfaasener` virtual environment. The helper uses the project
+configuration and scheduler service-account key already on the host. Check
 `~/unfaasener/scheduler/logs/initialDeploy.log` for agent startup output.
