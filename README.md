@@ -12,6 +12,67 @@ Our 2023 USENIX ATC paper provides in-depth insights into the design and evaluat
 * [Paper PDF](https://www.usenix.org/system/files/atc23-sadeghian.pdf)
 * [Presentation](https://www.youtube.com/watch?v=Yk9N5Ui6oaI)
 
+## Script quick reference
+
+### From your computer
+
+| Script | Command | What it does |
+| --- | --- | --- |
+| [`profile.py`](profile.py) | Select this file as the CloudLab experiment profile | Creates one configurable VM or bare-metal node. |
+| [`short_setup.sh`](short_setup.sh) | `./short_setup.sh "$host"` | Sets up a fresh VM using the three project key files in `keys/`. Complete the Google login prompt. |
+| [`full_setup.sh`](full_setup.sh) | `./full_setup.sh "$host" --host-key /path/host.json --monitor-key /path/monitor.json --scheduler-key /path/scheduler.json --project PROJECT_ID` | Installs VM dependencies, copies missing keys, and builds UnFaaSener. Use for custom keys or a different project. |
+| [`configuration.py`](configuration.py) | `python3 configuration.py "$host" --route 0AAAAA` or `python3 configuration.py "$host" --defaults` | Pins all five workers to the VM, or applies all-GCP routing (`000000`) and the default scheduler settings. `0A0000` offloads Flip alone. |
+| [`configuration_remote.py`](configuration_remote.py) | Called by `configuration.py` over SSH | Writes the VM’s scheduler settings and the GCP Datastore route. |
+| [`start.sh`](start.sh) | `./start.sh "$host"` | Starts the normal agents and scheduler. `--mode latency` or `--mode cost` selects the objective. `--initialize` also resets workflow history, stops worker containers, and drains the host subscription. |
+| [`start.sh --fixed-route`](start.sh) | `./start.sh "$host" --fixed-route` | Starts just the execution agent for a route already set by `configuration.py`. |
+| [`start.sh --no-idle-cleanup`](start.sh) | `./start.sh "$host" --fixed-route --no-idle-cleanup` | Disables the agent’s 10-minute idle stop. Works with normal startup too. |
+| [`stop.sh`](stop.sh) | `./stop.sh "$host" --wait` | Stops the saved agents and waits for them and the scheduler to exit. Omit `--wait` to send the stop signals and return immediately. |
+| [`benchmark.py`](benchmark.py) | `python3 benchmark.py --host "$host" --run runs/check-2 --requests 2` | Sends whole workflows one at a time. Writes `summary.md` and `measurements.csv` to a new run folder. Default count is 100. |
+| [`prepare_docker.py`](prepare_docker.py) | `ssh "$host" 'python3.12 - prepare stopped' < prepare_docker.py` then `ssh "$host" 'python3.12 - finalize stopped' < prepare_docker.py` | Prepares and verifies `running`, `stopped`, `image_only`, or `missing_image`. `--images-archive` loads saved worker images if needed. For `missing_image`, preload `python:3.12-slim` and pass `--prune-build-cache` on the dedicated VM. |
+| [`manageHostTopic.py`](manageHostTopic.py) | `python3 manageHostTopic.py --project_id PROJECT_ID --create` or `python3 manageHostTopic.py --project_id PROJECT_ID --delete --index N` | Creates the next free VM topic and subscription or deletes the pair for index `N`. Uses Google application credentials. |
+
+### Fixed-route benchmark order
+
+```bash
+host=user@vm
+./short_setup.sh "$host"   # Fresh Ubuntu 22.04 or 24.04 VM. SSH and passwordless sudo required.
+gcloud auth login          # Local login, if needed.
+run="runs/check-$(date +%Y%m%d-%H%M%S)"
+
+./stop.sh "$host" --wait &&
+    python3 configuration.py "$host" --route 0AAAAA &&
+    ./start.sh "$host" --fixed-route &&
+    python3 benchmark.py --host "$host" --run "$run" --requests 2
+```
+
+- **Sender** — local Python 3.14, authenticated `gcloud`, and noninteractive SSH to the VM.
+- **Docker trial** — stop agents → prepare → separate warm-up if required → finalize → start fixed-route agent → send one measured workflow.
+- **Workflow warm-up** — start fixed-route agent → send one unmeasured workflow → wait for completion and idle workers → stop agents before `finalize`.
+- **Return to normal operation** — wait for workflows to finish → stop agents → apply `--defaults` → start normally.
+- **Check progress** — [agent and worker logs](#watching-logs-on-the-remote-host). Docker builds append to `~/unfaasener/host-agents/execution-agent/output2.log` on the VM.
+
+### On the VM or in a development checkout
+
+| Script | Command | What it does |
+| --- | --- | --- |
+| [`setup.sh`](setup.sh) | `source venv/bin/activate && bash setup.sh` | Installs dependencies and creates data and log directories. Called by `full_setup.sh`. |
+| [`setupJulia.jl`](setupJulia.jl) | `julia setupJulia.jl` | Installs Julia solver dependencies. Called by `setup.sh`. |
+| [`build.sh`](build.sh) | `./build.sh` | Builds the monitoring agent via `compile.sh`. |
+| [`compile.sh`](host-agents/monitoring-agent/compile.sh) | `cd host-agents/monitoring-agent && bash compile.sh` | Compiles the C++ monitoring agent. |
+| [`initialDeploy.sh`](initialDeploy.sh) | `./initialDeploy.sh ImageProcessingWorkflow 1 latency` | Original foreground deployment. Stops every Docker container, resets workflow history, drains the subscription, and starts the scheduler and agents. |
+| [`run_tests.sh`](run_tests.sh) | `./run_tests.sh` | Runs the cost and latency solver tests and the C++ monitoring agent predictor test. |
+| [`resetRoutingDecisions.py`](scheduler/resetRoutingDecisions.py) | `python3 scheduler/resetRoutingDecisions.py ImageProcessingWorkflow 1` | Sets workflow routing to GCP and resets saved timestamps and resource counters. |
+| [`resetLastDecisions.py`](scheduler/resetLastDecisions.py) | `python3 scheduler/resetLastDecisions.py ImageProcessingWorkflow 1 latency` | Clears workflow history and saved decisions. Called by `start.sh --initialize`. |
+| [`cleanup-queue.py`](host-agents/execution-agent/cleanup-queue.py) | `python3 host-agents/execution-agent/cleanup-queue.py vmSubscriber1` | Drains the host subscription. Called by `start.sh --initialize`. |
+| [`init.sh`](host-agents/execution-agent/init.sh) | Inside a worker image, `bash /app/init.sh PAYLOAD REQUEST_ID` | Passes the two arguments to the worker’s `main.py`. |
+
+### Benchmark deployment scripts
+
+| Script directory | Command inside that directory | What it does |
+| --- | --- | --- |
+| [DNAVisualization GetInput](benchmarks/DNAVisualizationWorkflow/DNAVisualization_GetInput), [Visualize](benchmarks/DNAVisualizationWorkflow/DNAVisualization_Visualize), [GCP Workflow variant](benchmarks/gcp_workflows/DNAVisualization) | `./deploy.sh` | Runs the GCP Functions deploy command for that target. |
+| [DNAVisualization AWS variant](benchmarks/aws_step_functions/DNAVisualization) | `./deploy.sh IMAGE_NAME` | Builds the image and pushes it to the ECR account and region configured in the script. |
+
 ## Setting Up and Building the Tool
 
 **Before running the setup scripts, review the following notes:**
