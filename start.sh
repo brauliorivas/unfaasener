@@ -2,15 +2,18 @@
 set -euo pipefail
 
 if [[ $# -eq 0 || $1 == --help ]]; then
-    echo "Usage: $0 user@host [--mode latency|cost] [--initialize] | user@host --fixed-route"; exit 0
+    echo "Usage: $0 user@host [--mode latency|cost] [--initialize] [--no-idle-cleanup]"
+    echo "       $0 user@host --fixed-route [--no-idle-cleanup]"
+    exit 0
 fi
 host=$1; shift
-mode=; initialize=false; fixed_route=false
+mode=; initialize=false; fixed_route=false; disable_idle_cleanup=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --initialize) initialize=true; shift ;;
         --mode) mode=${2:?Missing mode}; shift 2 ;;
         --fixed-route) fixed_route=true; shift ;;
+        --no-idle-cleanup) disable_idle_cleanup=true; shift ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
 done
@@ -21,7 +24,7 @@ if [[ "$fixed_route" == true && ( -n "$mode" || "$initialize" == true ) ]]; then
     exit 1
 fi
 
-ssh "$host" "bash -se -- '$mode' '$initialize' '$fixed_route'" <<'REMOTE'
+ssh "$host" "bash -se -- '$mode' '$initialize' '$fixed_route' '$disable_idle_cleanup'" <<'REMOTE'
 set -o pipefail
 export PATH="$HOME/.juliaup/bin:$HOME/google-cloud-sdk/bin:$PATH"
 export TZ=UTC PYTHONUNBUFFERED=1
@@ -29,13 +32,17 @@ cd "$HOME/unfaasener"
 pidfile="$HOME/.unfaasener.pids"
 [[ ! -f "$pidfile" ]] || { echo 'Run stop.sh before starting again.' >&2; exit 1; }
 log="$PWD/scheduler/logs/initialDeploy.log"
+execution_args=(vmModule.py vmSubscriber1 vm0)
+if [[ "$4" == true ]]; then
+    execution_args+=(--no-idle-cleanup)
+fi
 
 # Save the PID and start time so stop.sh can recognize these processes.
 save_pid() { printf '%s %s\n' "$!" "$(awk '{print $22}' "/proc/$!/stat")" >> "$pidfile"; }
 
 if [[ "$3" == true ]]; then
     cd host-agents/execution-agent
-    nohup ../../venv/bin/python vmModule.py vmSubscriber1 vm0 >> "$log" 2>&1 < /dev/null &
+    nohup ../../venv/bin/python "${execution_args[@]}" >> "$log" 2>&1 < /dev/null &
     agent_pid=$!
     save_pid
     sleep 2
@@ -73,7 +80,7 @@ nohup ./monitoringAgent >> "$log" 2>&1 < /dev/null &
 save_pid
 sleep 10
 cd ../execution-agent
-nohup python3 vmModule.py vmSubscriber1 vm0 >> "$log" 2>&1 < /dev/null &
+nohup python3 "${execution_args[@]}" >> "$log" 2>&1 < /dev/null &
 save_pid
 cd ../..
 nohup python3 log-parser/get-workflow-logs/getWorkflowLogs.py "$workflow" 0 >> "$log" 2>&1 < /dev/null &

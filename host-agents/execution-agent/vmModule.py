@@ -1,3 +1,4 @@
+import argparse
 import configparser
 import copy
 import csv
@@ -8,7 +9,6 @@ import math
 import os
 import shlex
 import subprocess
-import sys
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -23,6 +23,17 @@ import psutil
 import wget
 from google.cloud import datastore, functions_v1, pubsub_v1
 from google.cloud.pubsub_v1.subscriber import exceptions as sub_exceptions
+
+parser = argparse.ArgumentParser(description="Run the UnFaaSener execution agent.")
+parser.add_argument("subscription_id", help="Pub/Sub subscription to listen on")
+parser.add_argument("host_id", help="Host identifier recorded with executions")
+parser.add_argument(
+    "--no-idle-cleanup",
+    dest="idle_cleanup",
+    action="store_false",
+    help="Keep worker containers running past the 10-minute idle timeout.",
+)
+agent_args = parser.parse_args()
 
 
 def setup_logger(name, logFile, level=logging.INFO):
@@ -62,7 +73,6 @@ globalConfig = configparser.ConfigParser()
 globalConfig.read(configPath)
 projectConfig = globalConfig["settings"]
 project_id = str(projectConfig["projectid"])
-subscription_id = sys.argv[1]
 # timeout = 22.0
 os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = (
     str(Path(os.path.dirname(os.path.abspath(__file__)))) + "/vmExeModule.json"
@@ -70,7 +80,7 @@ os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = (
 
 
 subscriber = pubsub_v1.SubscriberClient()
-subscription_path = subscriber.subscription_path(project_id, subscription_id)
+subscription_path = subscriber.subscription_path(project_id, agent_args.subscription_id)
 datastore_client = datastore.Client()
 publisher = pubsub_v1.PublisherClient()
 client = docker.from_env()
@@ -252,24 +262,17 @@ def Datastore_function(recordsCounter):
             datastore_client.put(task)
 
 
-def threaded_function(arg, lastexectimestamps):
+def threaded_function(lastexectimestamps, idle_cleanup):
     global executionDurations
     global activeThreadCheckLock
     global activeThreads
     while True:
-        staticlastexectimestamps = lastexectimestamps
-        for key in list(staticlastexectimestamps):
-            if (
-                lastexectimestamps[key] + timedelta(seconds=600)
-            ) < datetime.datetime.now():
-                cont = client.containers.list(
-                    # all=True, filters={"ancestor": "name:" + key}
-                    all=True,
-                    filters={"id": key},
-                )
-                for container_single in cont:
-                    container_single.stop(timeout=2)
-                # print("Stopped Old Container " + key)
+        if idle_cleanup:
+            for container_id in list(lastexectimestamps):
+                if lastexectimestamps[container_id] + timedelta(seconds=600) < datetime.datetime.now():
+                    containers = client.containers.list(all=True, filters={"id": container_id})
+                    for container in containers:
+                        container.stop(timeout=2)
         # staticexecutionDurations = executionDurations
         if executionDurations != {}:
             # try:
@@ -805,7 +808,7 @@ def processReqs(jsonfile, before, received_ns):
     executionDurations[invokedFun]["reqID"] = reqID
     executionDurations[invokedFun]["start"] = str(before)
     executionDurations[invokedFun]["finish"] = str(after)
-    executionDurations[invokedFun]["host"] = sys.argv[2]
+    executionDurations[invokedFun]["host"] = agent_args.host_id
     executionDurations[invokedFun]["function"] = str(invokedFun)
     executionDurations[invokedFun]["mergingPoint"] = ""
     if jsonfile["attributes"].get("branch") != None:
@@ -821,7 +824,9 @@ streaming_pull_future = subscriber.subscribe(
     subscription_path, callback=callback, flow_control=flow_control
 )
 print(f"Listening for messages on {subscription_path}..\n")
-thread = Thread(target=threaded_function, args=(1000000, lastexecutiontimestamps))
+if not agent_args.idle_cleanup:
+    print("Idle container cleanup disabled.")
+thread = Thread(target=threaded_function, args=(lastexecutiontimestamps, agent_args.idle_cleanup))
 thread.start()
 
 
