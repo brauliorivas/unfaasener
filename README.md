@@ -223,7 +223,7 @@ The completion checker accepts a list and does not wait internally. A future
 trace sender can use the same functions with concurrent dispatch. The old
 single-request CLI, `workflow_requests.py`, has been removed.
 
-#### Configuring a fixed route or restoring normal operation
+#### Setting a fixed route or applying defaults
 
 Run these commands from your computer after the benchmark and any outstanding
 workflows have finished. `stop.sh --wait` signals the saved agents and waits
@@ -237,9 +237,9 @@ host=brivasab@pc823.emulab.net
     python3 configuration.py "$host" --route 0AAAAA &&
     ./start.sh "$host" --fixed-route
 
-# After the run, restore the saved settings and start normal operation.
+# After the run, apply the defaults and start normal operation.
 ./stop.sh "$host" --wait &&
-    python3 configuration.py "$host" --reset &&
+    python3 configuration.py "$host" --defaults &&
     ./start.sh "$host"
 ```
 
@@ -252,15 +252,11 @@ disables adaptive concurrency, and fixes `mufactor=1`. `start.sh --fixed-route`
 starts only the execution agent. UnFaaSener's existing CPU-overload fallback can
 still forward a worker to GCP.
 
-Before the first route change, it saves the previous routing and scheduler
-configuration in `~/.unfaasener-benchmark-backup.json` on the host. Further route
-changes keep that original backup. It also recognizes the backup from the earlier
-manual setup. If setup fails after saving, the backup remains available for reset.
-
-`configuration.py --reset` restores the saved settings and removes the snapshot
-after both the scheduler configuration and Datastore routing have been restored.
-It requires an existing snapshot. Running `start.sh` afterward starts the normal
-agents, so the scheduler can update routing again.
+`configuration.py --defaults` sets the Datastore route to `000000` (all stages
+in GCP), selects `ImageProcessingWorkflow` in latency mode, enables adaptive
+concurrency, and sets `mufactor=1`. Both configuration commands can run on a
+freshly prepared host. Running `start.sh` afterward starts the normal agents,
+so the scheduler can update routing again.
 
 Keep `configuration.py` and `configuration_remote.py` together locally.
 `configuration.py` sends the helper over SSH to run in the
