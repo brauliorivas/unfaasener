@@ -2,7 +2,6 @@
 
 import argparse
 import csv
-import io
 import json
 import math
 import re
@@ -21,6 +20,9 @@ WORKERS = [
     f"ImageProcessing_{name}"
     for name in ("Flip", "Rotate", "Filter", "Greyscale", "Resize")
 ]
+STARTUP_MEASUREMENTS = (
+    Path(__file__).resolve().parent / "host-agents/execution-agent/data/startupMeasurements.csv"
+)
 
 
 def now():
@@ -137,19 +139,13 @@ def estimate_sample_size(startup_times, confidence=0.95, relative_margin=0.05):
 
 def collect(config, folder, requests):
     """Save this run's timing rows and write a readable report."""
-    host, remote = config["host"], "~/unfaasener"
-    raw = command(
-        "ssh",
-        "-o",
-        "BatchMode=yes",
-        host,
-        f"cat {remote}/host-agents/execution-agent/data/startupMeasurements.csv",
-    )
-    reader = csv.DictReader(io.StringIO(raw))
     ids = {request["reqID"] for request in requests if request.get("reqID")}
-    rows = [row for row in reader if row["reqID"] in ids]
-    with (folder / "measurements.csv").open("w") as stream:
-        writer = csv.DictWriter(stream, fieldnames=reader.fieldnames)
+    with STARTUP_MEASUREMENTS.open(newline="") as stream:
+        reader = csv.DictReader(stream)
+        fieldnames = reader.fieldnames
+        rows = [row for row in reader if row["reqID"] in ids]
+    with (folder / "measurements.csv").open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
     completed = sum(r["status"] == "completed" for r in requests)
@@ -310,11 +306,6 @@ def run_benchmark(config, folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--host",
-        required=True,
-        help="SSH user@host for collecting measurements",
-    )
     parser.add_argument("--run", required=True, type=Path, help="New result folder")
     parser.add_argument("--requests", type=int, default=100)
     parser.add_argument("--image", default="test.png")

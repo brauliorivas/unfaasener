@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="Usage: $0 user@host [--host-key FILE] [--monitor-key FILE] [--scheduler-key FILE] [--project ID]"
-if [[ $# -eq 0 || $1 == --help ]]; then
+usage="Usage: $0 [--host-key FILE] [--monitor-key FILE] [--scheduler-key FILE] [--project ID]"
+if [[ ${1:-} == --help ]]; then
     echo "$usage"
     exit 0
 fi
-target=$1
-shift
 host_key=
 monitor_key=
 scheduler_key=
@@ -25,14 +23,27 @@ while [[ $# -gt 0 ]]; do
     shift 2
 done
 
-if [[ "$target" == -* ]]; then echo 'Expected an SSH host.' >&2; exit 1; fi
 if [[ ! "$project" =~ ^[a-z][a-z0-9-]{4,61}[a-z0-9]$ ]]; then
     echo 'Invalid project ID.' >&2
     exit 1
 fi
 
-ssh "$target" 'bash -se' <<'REMOTE'
-set -o pipefail
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+copy_key() {
+    local destination="$script_dir/$2"
+    if [[ -f "$destination" ]]; then return; fi
+    if [[ -z "$1" || ! -f "$1" ]]; then
+        echo "Missing $2: supply its key argument." >&2
+        exit 1
+    fi
+    install -m 600 -- "$1" "$destination"
+}
+copy_key "$host_key" host-agents/execution-agent/vmExeModule.json
+copy_key "$monitor_key" scheduler/key/monitoringKey.json
+copy_key "$scheduler_key" scheduler/key/schedulerKey.json
+
+cd -- "$script_dir"
 export PATH="$HOME/.juliaup/bin:$HOME/google-cloud-sdk/bin:$PATH"
 sudo apt-get update
 sudo apt-get install -y git curl ca-certificates gnupg build-essential
@@ -70,34 +81,10 @@ if ! command -v julia >/dev/null; then
     curl -fsSL https://install.julialang.org | sh -s -- --yes
 fi
 
-if [[ ! -d "$HOME/unfaasener" ]]; then
-    git clone --branch research https://github.com/brauliorivas/unfaasener.git "$HOME/unfaasener"
-fi
-mkdir -p "$HOME/unfaasener/scheduler/key" "$HOME/unfaasener/host-agents/execution-agent"
-REMOTE
-
 # The CLI uses your user login; the Python agents use their separate JSON keys.
-ssh -t "$target" 'export PATH="$HOME/google-cloud-sdk/bin:$PATH"; gcloud auth login --no-launch-browser'
-
-copy_key() {
-    if ssh "$target" "test -f unfaasener/$2"; then return; fi
-    if [[ -z "$1" || ! -f "$1" ]]; then
-        echo "Missing $2: supply its key argument."
-        exit 1
-    fi
-    scp -- "$1" "$target:unfaasener/$2"
-    ssh "$target" "chmod 600 unfaasener/$2"
-}
-copy_key "$host_key" host-agents/execution-agent/vmExeModule.json
-copy_key "$monitor_key" scheduler/key/monitoringKey.json
-copy_key "$scheduler_key" scheduler/key/schedulerKey.json
-
-printf -v project_arg '%q' "$project"
-ssh "$target" "bash -se -- $project_arg" <<'REMOTE'
-export PATH="$HOME/.juliaup/bin:$HOME/google-cloud-sdk/bin:$PATH"
-cd "$HOME/unfaasener"
-gcloud config set project "$1"
-sed -i "s/^projectid *=.*/projectid = $1/" project-config.ini
+gcloud auth login --no-launch-browser
+gcloud config set project "$project"
+sed -i "s/^projectid *=.*/projectid = $project/" project-config.ini
 if [[ ! -x venv/bin/pip ]]; then
     python3.12 -m venv venv
 fi
@@ -105,6 +92,5 @@ source venv/bin/activate
 bash -e setup.sh
 bash -e build.sh
 sudo systemctl enable --now docker
-REMOTE
 
-echo "Setup complete. Start with: ./start.sh $target --initialize"
+echo 'Setup complete. Start with ./start.sh.'

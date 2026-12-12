@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="Usage: $0 user@host [--wait]"
-if [[ $# -eq 0 || $1 == --help ]]; then echo "$usage"; exit 0; fi
-host=$1; shift
-[[ "$host" != -* ]] || exit 1
+usage="Usage: $0 [--wait]"
+if [[ ${1:-} == --help ]]; then echo "$usage"; exit 0; fi
 wait_for_exit=false
 if [[ $# -eq 1 && $1 == --wait ]]; then
     wait_for_exit=true
@@ -13,7 +11,7 @@ elif [[ $# -ne 0 ]]; then
     exit 1
 fi
 
-ssh "$host" "bash -se -- '$wait_for_exit'" <<'REMOTE'
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 pidfile="$HOME/.unfaasener.pids"
 if [[ -f "$pidfile" ]]; then
     while read -r pid born; do
@@ -21,13 +19,13 @@ if [[ -f "$pidfile" ]]; then
             kill "$pid" 2>/dev/null || true
         fi
     done < "$pidfile"
-    rm -f "$pidfile" "$HOME/unfaasener/scheduler/juliaStdin" "$HOME/unfaasener/scheduler/juliaStdout"
+    rm -f "$pidfile" scheduler/juliaStdin scheduler/juliaStdout
     echo 'Stop signals sent to the saved agents.'
 else
     echo 'No saved agent processes.'
 fi
 
-if [[ "$1" == true ]]; then
+if [[ "$wait_for_exit" == true ]]; then
     # Include scheduler processes spawned by the monitoring agent.
     process_pattern='(^|/|[[:space:]])(monitoringAgent|vmModule\.py|rpsCIScheduler\.py|rpsMultiHostSolver\.jl|getWorkflowLogs\.py|garbageCollector\.py)([[:space:]]|$)'
     for attempt in {1..30}; do
@@ -45,4 +43,3 @@ if [[ "$1" == true ]]; then
     echo 'Old UnFaaSener processes are still running. Stop them before trying again.' >&2
     exit 1
 fi
-REMOTE

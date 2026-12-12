@@ -19,38 +19,58 @@ Our 2023 USENIX ATC paper provides in-depth insights into the design and evaluat
 
 ## Script quick reference
 
-### From your computer
+Log into the VM, pull the repository in `~/unfaasener`, and run the VM commands from that checkout. Trace replay can run from your computer.
+
+### VM setup and benchmarks
 
 | Script | Command | What it does |
 | --- | --- | --- |
 | [`profile.py`](profile.py) | Select this file as the CloudLab experiment profile | Creates one configurable VM or bare-metal node. |
-| [`short_setup.sh`](short_setup.sh) | `./short_setup.sh "$host"` | Sets up a fresh VM using the three project key files in `keys/`. Complete the Google login prompt. |
-| [`full_setup.sh`](full_setup.sh) | `./full_setup.sh "$host" --host-key /path/host.json --monitor-key /path/monitor.json --scheduler-key /path/scheduler.json --project PROJECT_ID` | Installs VM dependencies, copies missing keys, and builds UnFaaSener. Use for custom keys or a different project. |
-| [`configuration.py`](configuration.py) | `python3 configuration.py "$host" --route 0AAAAA` or `python3 configuration.py "$host" --defaults` | Pins all five workers to the VM, or applies all-GCP routing (`000000`) and the default scheduler settings. `0A0000` offloads Flip alone. |
-| [`configuration_remote.py`](configuration_remote.py) | Called by `configuration.py` over SSH | Writes the VM’s scheduler settings and the GCP Datastore route. |
-| [`start.sh`](start.sh) | `./start.sh "$host"` | Starts the normal agents and scheduler. `--mode latency` or `--mode cost` selects the objective. `--initialize` also resets workflow history, stops worker containers, and drains the host subscription. |
-| [`start.sh --fixed-route`](start.sh) | `./start.sh "$host" --fixed-route` | Starts just the execution agent for a route already set by `configuration.py`. |
-| [`start.sh --no-idle-cleanup`](start.sh) | `./start.sh "$host" --fixed-route --no-idle-cleanup` | Disables the agent’s 10-minute idle stop. Works with normal startup too. |
-| [`stop.sh`](stop.sh) | `./stop.sh "$host" --wait` | Stops the saved agents and waits for them and the scheduler to exit. Omit `--wait` to send the stop signals and return immediately. |
-| [`benchmark.py`](benchmark.py) | `python3 benchmark.py --host "$host" --run runs/check-2 --requests 2` | Sends whole workflows one at a time. Writes `summary.md` and `measurements.csv` to a new run folder. Default count is 100. |
-| [`prepare_docker.py`](prepare_docker.py) | `ssh "$host" 'python3.12 - prepare stopped' < prepare_docker.py` then `ssh "$host" 'python3.12 - finalize stopped' < prepare_docker.py` | Prepares and verifies `running`, `stopped`, `image_only`, or `missing_image`. `--images-archive` loads saved worker images if needed. For `missing_image`, preload `python:3.12-slim` and pass `--prune-build-cache` on the dedicated VM. |
+| [`short_setup.sh`](short_setup.sh) | `./short_setup.sh` | Calls `full_setup.sh` with the default project and the three key files in `keys/`. |
+| [`full_setup.sh`](full_setup.sh) | `./full_setup.sh --host-key /path/host.json --monitor-key /path/monitor.json --scheduler-key /path/scheduler.json --project PROJECT_ID` | Prepares the VM, prompts for Google login, copies missing keys, and builds UnFaaSener. Use for custom keys or a different project. |
+| [`configuration.py`](configuration.py) | `./venv/bin/python configuration.py --route 0AAAAA` or `./venv/bin/python configuration.py --defaults` | Updates the Datastore route and the VM’s scheduler settings. `0AAAAA` offloads all five workers, `0A0000` offloads Flip only, and `--defaults` applies all-GCP routing (`000000`) and scheduler defaults. |
+| [`start.sh`](start.sh) | `./start.sh` | Starts the normal agents and scheduler. `--mode latency` or `--mode cost` selects the objective. `--initialize` also resets workflow history, stops worker containers, and drains the host subscription. |
+| [`start.sh --fixed-route`](start.sh) | `./start.sh --fixed-route` | Starts just the execution agent for a route already set by `configuration.py`. |
+| [`start.sh --no-idle-cleanup`](start.sh) | `./start.sh --fixed-route --no-idle-cleanup` | Disables the agent’s 10-minute idle stop. Works with normal startup too. |
+| [`stop.sh`](stop.sh) | `./stop.sh --wait` | Stops the saved agents and waits for them and the scheduler to exit. Omit `--wait` to send the stop signals and return immediately. |
+| [`benchmark.py`](benchmark.py) | `./venv/bin/python benchmark.py --run runs/check-2 --requests 2` | Sends workflows sequentially, checks completion, and writes `summary.md` and `measurements.csv` to a new run folder. Default count is 100. |
+| [`prepare_docker.py`](prepare_docker.py) | `./venv/bin/python prepare_docker.py prepare stopped` then `./venv/bin/python prepare_docker.py finalize stopped` | Prepares and verifies `running`, `stopped`, `image_only`, or `missing_image`. `--images-archive` loads saved worker images if needed. For `missing_image`, preload `python:3.12-slim` and pass `--prune-build-cache` on the dedicated VM. |
 | [`manageHostTopic.py`](manageHostTopic.py) | `python3 manageHostTopic.py --project_id PROJECT_ID --create` or `python3 manageHostTopic.py --project_id PROJECT_ID --delete --index N` | Creates the next free VM topic and subscription or deletes the pair for index `N`. Uses Google application credentials. |
+
+### Trace replay
+
+| Script | Command | What it does |
+| --- | --- | --- |
+| [`azure_trace.py list`](azure_trace.py) | `python3 azure_trace.py list` | Reads `trace/AzureFunctionsInvocationTraceForTwoWeeksJan2021.txt` and writes `trace/app-functions.csv` with pair IDs and invocation counts. |
+| [`azure_trace.py export`](azure_trace.py) | `python3 azure_trace.py export PAIR_ID --limit 100` | Uses [`trace.json`](trace.json) as a template and writes `trace/replay-PAIR_ID.json` with the selected pair's request gaps. Optional `--start` and `--end` select a window in trace seconds. |
+| [FaaSProfiler `configure.sh`](tools/faas-profiler/configure.sh) | `(cd tools/faas-profiler && bash configure.sh)` | One-time setup per checkout. Records local paths and creates `logs/` and `data_archive/`. Requires `sponge` from `moreutils`. `wsk` is only needed for OpenWhisk mode. |
+| [FaaSProfiler `WorkloadInvoker`](tools/faas-profiler/WorkloadInvoker) | `(cd tools/faas-profiler && uv run ./WorkloadInvoker -c ../../trace.json)` | Sends authenticated HTTP requests on the configured schedule. Writes sender logs to `tools/faas-profiler/logs/SWI.log`. |
+
+With the FaaSProfiler submodule initialized and configured, run the three-request smoke trace.
+
+```bash
+export FAAS_ENDPOINT_URL="https://northamerica-northeast1-serverless-research-espol.cloudfunctions.net/ImageProcessing_GetInput"
+token=$(gcloud auth print-identity-token) &&
+    export FAAS_AUTHORIZATION="Bearer $token" &&
+    (cd tools/faas-profiler && uv run ./WorkloadInvoker -c ../../trace.json)
+```
+
+For an Azure replay, replace `../../trace.json` with `../../trace/replay-PAIR_ID.json`. Read worker timings from Cloud Logging or the VM's [execution log](#watching-logs-on-the-remote-host).
 
 ### Fixed-route benchmark order
 
 ```bash
-host=user@vm
-./short_setup.sh "$host"   # Fresh Ubuntu 22.04 or 24.04 VM. SSH and passwordless sudo required.
-gcloud auth login          # Local login, if needed.
+./short_setup.sh   # Fresh Ubuntu 22.04 or 24.04 VM. Passwordless sudo required.
+gcloud auth login --no-launch-browser  # VM login, if needed.
 run="runs/check-$(date +%Y%m%d-%H%M%S)"
 
-./stop.sh "$host" --wait &&
-    python3 configuration.py "$host" --route 0AAAAA &&
-    ./start.sh "$host" --fixed-route &&
-    python3 benchmark.py --host "$host" --run "$run" --requests 2
+./stop.sh --wait &&
+    ./venv/bin/python configuration.py --route 0AAAAA &&
+    ./start.sh --fixed-route &&
+    ./venv/bin/python benchmark.py --run "$run" --requests 2
 ```
 
-- **Sender** — local Python 3.14, authenticated `gcloud`, and noninteractive SSH to the VM.
+- **Sender** — the VM’s Python virtual environment and an authenticated `gcloud` session.
 - **Docker trial** — stop agents → prepare → separate warm-up if required → finalize → start fixed-route agent → send one measured workflow.
 - **Workflow warm-up** — start fixed-route agent → send one unmeasured workflow → wait for completion and idle workers → stop agents before `finalize`.
 - **Return to normal operation** — wait for workflows to finish → stop agents → apply `--defaults` → start normally.
@@ -69,6 +89,10 @@ run="runs/check-$(date +%Y%m%d-%H%M%S)"
 | [`resetRoutingDecisions.py`](scheduler/resetRoutingDecisions.py) | `python3 scheduler/resetRoutingDecisions.py ImageProcessingWorkflow 1` | Sets workflow routing to GCP and resets saved timestamps and resource counters. |
 | [`resetLastDecisions.py`](scheduler/resetLastDecisions.py) | `python3 scheduler/resetLastDecisions.py ImageProcessingWorkflow 1 latency` | Clears workflow history and saved decisions. Called by `start.sh --initialize`. |
 | [`cleanup-queue.py`](host-agents/execution-agent/cleanup-queue.py) | `python3 host-agents/execution-agent/cleanup-queue.py vmSubscriber1` | Drains the host subscription. Called by `start.sh --initialize`. |
+| [`vmModule.py`](host-agents/execution-agent/vmModule.py) | Started by `start.sh` | Listens on the VM Pub/Sub subscription, runs workers in Docker, and records startup timings. |
+| [`rpsMultiHostSolver.jl`](scheduler/rpsMultiHostSolver.jl) | Started by normal `start.sh` | Runs the Julia routing solver. |
+| [`getWorkflowLogs.py`](log-parser/get-workflow-logs/getWorkflowLogs.py) | Started by normal `start.sh` | Collects GCP workflow logs and updates the scheduler's measurements. Mode `1` runs once and mode `0` polls. |
+| [`garbageCollector.py`](scheduler/garbageCollector.py) | Started by normal `start.sh` | Periodically removes stale Datastore records used by workflow join stages. |
 | [`init.sh`](host-agents/execution-agent/init.sh) | Inside a worker image, `bash /app/init.sh PAYLOAD REQUEST_ID` | Passes the two arguments to the worker’s `main.py`. |
 
 ### Benchmark deployment scripts
@@ -165,27 +189,27 @@ Steps followed for `serverless-research-espol`, using `northamerica-northeast1`:
 8. Deployed all six functions as **Gen 1**, **Python 3.12**, **256 MiB**, with runtime service account `unfaas-host@serverless-research-espol.iam.gserviceaccount.com`. GetInput uses an authenticated HTTP trigger; the workers use their matching Pub/Sub topics. Entry points: `get`, `flip`, `rotate`, `filterr`, `greyscale`, `resize`.
 9. Called GetInput with `{"message":"test.png"}` and checked all stages, logs and the resized output in Storage.
 
-For an Ubuntu CloudLab host with SSH and passwordless sudo, run from your computer:
+On an Ubuntu CloudLab VM with passwordless sudo, run from the checkout. Key paths refer to files on the VM.
 
 ```bash
 # Install dependencies, configure credentials/project, and build. Does not start agents.
-./full_setup.sh user@host \
+./full_setup.sh \
   --host-key /path/to/vmExeModule.json \
   --monitor-key /path/to/monitoringKey.json \
   --scheduler-key /path/to/schedulerKey.json \
   --project serverless-research-espol
 
 # Start without resetting state.
-./start.sh user@host --mode latency
+./start.sh --mode latency
 
 # Stop the processes started by start.sh.
-./stop.sh user@host
+./stop.sh
 
 # Explicitly reset workflow history, stop its containers and drain the subscription.
-./start.sh user@host --initialize --mode cost
+./start.sh --initialize --mode cost
 ```
 
-These scripts replace `offload-host.sh` and use `~/unfaasener` on the remote host. Setup installs dependencies, copies missing keys, configures the project and runs the existing setup/build scripts. Existing checkouts are kept without pulling.
+Setup installs dependencies, copies missing keys from paths on the VM, configures the project, and builds the agents.
 
 `start.sh` mirrors the startup commands in `initialDeploy.sh`, adding `nohup` and saving agent PIDs in `~/.unfaasener.pids` for `stop.sh`. `--mode` is optional; omission keeps the configured mode. `initialDeploy.sh` is unchanged.
 
@@ -222,19 +246,19 @@ For request verification, see [Manual request verification](docs/manual-request-
 
 ### Running the 100-request benchmark
 
-Run the sender on your computer, with `gcloud` logged in and SSH access to the
-prepared host. The account needs function invocation, log reading and bucket
-listing access. The image must already exist in the input bucket.
+Run the sender on the prepared VM with `gcloud` logged in. The account needs
+function invocation, log reading, and bucket listing access. The image must
+already exist in the input bucket.
 
 ```bash
-python3 benchmark.py --host brivasab@pc823.emulab.net --run runs/image-100
+./venv/bin/python benchmark.py --run runs/image-100
 ```
 
 Defaults: 100 sequential ImageProcessing requests, `test.png`, checks every
 60 seconds, and a 1,200-second completion deadline per request. For a short check:
 
 ```bash
-python3 benchmark.py --host brivasab@pc823.emulab.net --run runs/image-check --requests 2
+./venv/bin/python benchmark.py --run runs/image-check --requests 2
 ```
 
 The run folder must be new. It contains:
@@ -276,37 +300,34 @@ therefore overlap with its remaining work. Outcomes are not rechecked afterward.
 even if individual requests failed. Interruptions and run-level errors such as
 failure to save/collect results still leave a partial run.
 
-Host preparation is the setup's responsibility. The benchmark does not inspect
-agent counts, scheduler settings, Docker state or running processes. It uses SSH
-only to read the measurement CSV at the end; it saves only rows matching this
-run's request IDs. It does not copy host logs.
+Prepare the host before running the benchmark. At the end, it reads the VM’s
+`host-agents/execution-agent/data/startupMeasurements.csv` and saves rows that
+match this run’s request IDs.
 Images and containers are retained throughout the run. This is not yet the
 four-state comparison. Review `result.json` alongside the summary after a partial run.
 
 Reusable functions remain in `benchmark.py`: `send_request(config, payload)`,
 `check_completion(config, request_ids)` and `collect(config, folder, requests)`.
-The completion checker accepts a list and does not wait internally. A future
-trace sender can use the same functions with concurrent dispatch. The old
-single-request CLI, `workflow_requests.py`, has been removed.
+The completion checker accepts a list and does not wait internally. For
+scheduled arrivals, use [FaaSProfiler](#trace-replay).
 
 #### Setting a fixed route or applying defaults
 
-Run these commands from your computer after the benchmark and any outstanding
+Run these commands on the VM after the benchmark and any outstanding
 workflows have finished. `stop.sh --wait` signals the saved agents and waits
 for them and any outstanding scheduler processes to exit. A successful stop
 comes before changing settings so the scheduler cannot overwrite a fixed route.
 
 ```bash
 # GetInput in GCP, all five workers on the host.
-host=brivasab@pc823.emulab.net
-./stop.sh "$host" --wait &&
-    python3 configuration.py "$host" --route 0AAAAA &&
-    ./start.sh "$host" --fixed-route
+./stop.sh --wait &&
+    ./venv/bin/python configuration.py --route 0AAAAA &&
+    ./start.sh --fixed-route
 
 # After the run, apply the defaults and start normal operation.
-./stop.sh "$host" --wait &&
-    python3 configuration.py "$host" --defaults &&
-    ./start.sh "$host"
+./stop.sh --wait &&
+    ./venv/bin/python configuration.py --defaults &&
+    ./start.sh
 ```
 
 Route positions are GetInput, Flip, Rotate, Filter, Greyscale and Resize. The
@@ -324,8 +345,6 @@ concurrency, and sets `mufactor=1`. Both configuration commands can run on a
 freshly prepared host. Running `start.sh` afterward starts the normal agents,
 so the scheduler can update routing again.
 
-Keep `configuration.py` and `configuration_remote.py` together locally.
-`configuration.py` sends the helper over SSH to run in the
-host's `~/unfaasener` virtual environment. The helper uses the project
-configuration and scheduler service-account key already on the host. Check
-`~/unfaasener/scheduler/logs/initialDeploy.log` for agent startup output.
+`configuration.py` uses the checkout’s project configuration and scheduler
+service-account key. Agent startup output goes to
+`~/unfaasener/scheduler/logs/initialDeploy.log`.
