@@ -1,4 +1,4 @@
-from time import perf_counter_ns
+from time import perf_counter_ns, time_ns
 import base64
 import json
 import os
@@ -18,6 +18,7 @@ def handler(event, context):
         `make_response <http://flask.pocoo.org/docs/1.0/api/#flask.Flask.make_response>`.
     """
     handler_entered_ns = perf_counter_ns()
+    handler_entry_unix_ns = time_ns()
     routing_data = event['attributes']['routing']
     routing = routing_data[2]
     req_id = event['attributes']['reqID']
@@ -48,7 +49,10 @@ def handler(event, context):
 
     print(
         f"Handler entry: function=DNAVisualization_Visualize "
-        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}"
+        f" handler_entry_unix_ns={handler_entry_unix_ns}"
+        f" pubsub_publish_time={getattr(context, 'timestamp', 'unavailable')}"
+        f" pubsub_message_id={getattr(context, 'event_id', 'unavailable')}",
         flush=True,
     )
     return {

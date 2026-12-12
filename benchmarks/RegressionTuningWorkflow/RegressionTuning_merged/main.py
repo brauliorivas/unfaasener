@@ -1,4 +1,4 @@
-from time import perf_counter_ns
+from time import perf_counter_ns, time_ns
 import base64
 from flask import escape
 from google.cloud import datastore
@@ -16,6 +16,7 @@ PROJECT_ID = '***'
 
 def checking(event, context):
     handler_entered_ns = perf_counter_ns()
+    handler_entry_unix_ns = time_ns()
     datastore_client = datastore.Client()
     kind = "Merging"
     name = ( (event['attributes'])['branchName'] ) + ( (event['attributes'])['reqID'] )
@@ -64,7 +65,10 @@ def checking(event, context):
     logging.warning((event['attributes'])['reqID'] +"*"+(event['attributes'])['branch'] )
     print(
         f"Handler entry: function=RegressionTuning_merged "
-        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}",
+        f"reqID={event['attributes']['reqID']} T2_ns={handler_entered_ns}"
+        f" handler_entry_unix_ns={handler_entry_unix_ns}"
+        f" pubsub_publish_time={getattr(context, 'timestamp', 'unavailable')}"
+        f" pubsub_message_id={getattr(context, 'event_id', 'unavailable')}",
         flush=True,
     )
     
