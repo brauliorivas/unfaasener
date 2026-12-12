@@ -464,6 +464,14 @@ def callback(message: pubsub_v1.subscriber.message.Message) -> None:
         "data": json.loads(message.data.decode("utf-8")),
         "attributes": message.attributes,
     }
+    publish_time = message.publish_time
+    invocation_args = (
+        jsonfile,
+        before,
+        received_ns,
+        message.message_id,
+        publish_time.isoformat() if publish_time is not None else "unavailable",
+    )
     checkedForAvailableThread = False
     while len(activeThreads) >= CONCURRENCY_LIMIT:
         if (((datetime.datetime.now()) - before).total_seconds()) * 1000 > 2000:
@@ -499,7 +507,7 @@ def callback(message: pubsub_v1.subscriber.message.Message) -> None:
                 break
         print("active request processing threads: " + str(len(activeThreads)))
         if threadsRemoved:
-            thread2 = Thread(target=processReqs, args=(jsonfile, before, received_ns))
+            thread2 = Thread(target=processReqs, args=invocation_args)
             activeThreads.append(thread2)
             thread2.start()
             activeThreadCheckLock.release()
@@ -508,13 +516,13 @@ def callback(message: pubsub_v1.subscriber.message.Message) -> None:
         sleep(0.02)
 
     if checkedForAvailableThread is False:
-        thread2 = Thread(target=processReqs, args=(jsonfile, before, received_ns))
+        thread2 = Thread(target=processReqs, args=invocation_args)
         activeThreads.append(thread2)
         thread2.start()
 
 
-def read_handler_entry_ns(output, function_name, req_id):
-    """Read T2 from this Docker exec's output, matching its worker and request."""
+def read_handler_entry(output, function_name, req_id):
+    """Read the entry timestamps for this worker and request from Docker output."""
     prefix = f"Handler entry: function={function_name} reqID={req_id} T2_ns="
     matches = [
         line[len(prefix) :]
@@ -522,12 +530,21 @@ def read_handler_entry_ns(output, function_name, req_id):
         if line.startswith(prefix)
     ]
     if len(matches) != 1:
-        return None
-    try:
-        entered_ns = int(matches[0])
-    except ValueError:
-        return None
-    return entered_ns if entered_ns >= 0 else None
+        return None, None
+    entered_ns, _, extra_fields = matches[0].partition(" ")
+    unix_prefix = "handler_entry_unix_ns="
+    unix_ns = next(
+        (
+            field[len(unix_prefix) :]
+            for field in extra_fields.split()
+            if field.startswith(unix_prefix)
+        ),
+        "",
+    )
+    return (
+        int(entered_ns) if entered_ns.isascii() and entered_ns.isdecimal() else None,
+        int(unix_ns) if unix_ns.isascii() and unix_ns.isdecimal() else None,
+    )
 
 
 def write_startup_measurement(record):
@@ -550,7 +567,7 @@ def write_startup_measurement(record):
         )
 
 
-def processReqs(jsonfile, before, received_ns):
+def processReqs(jsonfile, before, received_ns, pubsub_message_id, pubsub_publish_time):
     tot_cont_hash = uuid.uuid4().hex
     global adaptiveConcurrency
     global allDurationsAvg
@@ -720,7 +737,7 @@ def processReqs(jsonfile, before, received_ns):
         contsPerFunct[tmpInvokedFun].append(container)
         contExecRunLock.release()
 
-    entered_ns = read_handler_entry_ns(handler_output, invokedFun, reqID)
+    entered_ns, entered_unix_ns = read_handler_entry(handler_output, invokedFun, reqID)
     preparation_ms = python_startup_ms = startup_ms = "unavailable"
     if received_ns <= dispatched_ns:
         preparation_ms = f"{(dispatched_ns - received_ns) / 1_000_000:.3f}"
@@ -730,7 +747,8 @@ def processReqs(jsonfile, before, received_ns):
     execLogger.info(
         "Startup timing: function=%s reqID=%s attempt=%s "
         "T0_ns=%d T1_ns=%d T2_ns=%s preparation_ms=%s "
-        "python_startup_ms=%s startup_ms=%s",
+        "python_startup_ms=%s startup_ms=%s handler_entry_unix_ns=%s "
+        "pubsub_publish_time=%s pubsub_message_id=%s",
         invokedFun,
         reqID,
         tot_cont_hash,
@@ -740,6 +758,9 @@ def processReqs(jsonfile, before, received_ns):
         preparation_ms,
         python_startup_ms,
         startup_ms,
+        entered_unix_ns if entered_unix_ns is not None else "unavailable",
+        pubsub_publish_time,
+        pubsub_message_id,
     )
 
     if entered_ns is None:

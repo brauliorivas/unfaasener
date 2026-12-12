@@ -1,6 +1,11 @@
 # UnFaaSener
 [![Build Status](https://github.com/ubc-cirrus-lab/unfaasener/actions/workflows/python-app.yml/badge.svg)](https://github.com/ubc-cirrus-lab/unfaasener/actions/workflows/python-app.yml) [![GitHub license](https://img.shields.io/badge/license-Apache%202-blue.svg)](https://github.com/ubc-cirrus-lab/unfaasener/blob/main/LICENSE)
 
+## Benchmark TODO
+
+- [ ] [Step 8 — Four-state pilot](docs/startup-benchmark-implementation-plan.md#8-compare-the-four-starting-states-in-a-controlled-pilot). Run measured workflows with running containers, stopped containers, images only, and missing images. Compare startup times per worker.
+- [ ] [Step 9 — Main comparison](docs/startup-benchmark-implementation-plan.md#9-run-the-main-state-comparison-with-a-justified-sample-size). Use pilot timings to choose the request count for each state. Run the comparison and report confidence intervals per worker and state.
+
 UnFaaSener is a lightweight framework designed to empower serverless developers to decrease their expenses by harnessing non-serverless compute resources.
 Whether it's your VMs, on-premise servers, or personal computers, UnFaaSener allows you to make the most of these underutilized resources.
 

@@ -36,3 +36,9 @@ dev = [
     "python-lsp-server>=1.15.0",
     "ruff>=0.17.5",
 ]
+
+[tool.uv.workspace]
+members = []
+exclude = [
+    "tools/faas-profiler",
+]

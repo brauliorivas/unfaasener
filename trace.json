@@ -1,0 +1,20 @@
+{
+  "test_name": "imageprocessing-replay-smoke",
+  "test_duration_in_seconds": 15,
+  "random_seed": 100,
+  "blocking_cli": false,
+  "endpoint": "generic",
+  "instances": {
+    "image_processing": {
+      "application": "ImageProcessing",
+      "url_from_env": "FAAS_ENDPOINT_URL",
+      "data": {"message": "test.png"},
+      "interarrivals_list": [1, 2, 10],
+      "headers_from_env": {"Authorization": "FAAS_AUTHORIZATION"}
+    }
+  },
+  "perf_monitoring": {
+    "runtime_script": null,
+    "post_script": null
+  }
+}
