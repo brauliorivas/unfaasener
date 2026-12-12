@@ -1,0 +1,3 @@
+[submodule "tools/faas-profiler"]
+	path = tools/faas-profiler
+	url = git@github.com:brauliorivas/faas-profiler.git
