@@ -29,9 +29,9 @@ Log into the VM, pull the repository in `~/unfaasener`, and run the VM commands 
 | [`short_setup.sh`](short_setup.sh) | `./short_setup.sh` | Calls `full_setup.sh` with the default project and the three key files in `keys/`. |
 | [`full_setup.sh`](full_setup.sh) | `./full_setup.sh --host-key /path/host.json --monitor-key /path/monitor.json --scheduler-key /path/scheduler.json --project PROJECT_ID` | Prepares the VM, prompts for Google login, copies missing keys, and builds UnFaaSener. Use for custom keys or a different project. |
 | [`configuration.py`](configuration.py) | `./venv/bin/python configuration.py --route 0AAAAA` or `./venv/bin/python configuration.py --defaults` | Updates the Datastore route and the VM’s scheduler settings. `0AAAAA` offloads all five workers, `0A0000` offloads Flip only, and `--defaults` applies all-GCP routing (`000000`) and scheduler defaults. |
-| [`start.sh`](start.sh) | `./start.sh` | Starts the normal agents and scheduler. `--mode latency` or `--mode cost` selects the objective. `--initialize` also resets workflow history, stops worker containers, and drains the host subscription. |
+| [`start.sh`](start.sh) | `./start.sh` | Starts the normal agents and scheduler. `--mode latency` or `--mode cost` selects the objective. `--initialize` clears local agent and Docker build logs before startup. |
 | [`start.sh --fixed-route`](start.sh) | `./start.sh --fixed-route` | Starts just the execution agent for a route already set by `configuration.py`. |
-| [`start.sh --no-idle-cleanup`](start.sh) | `./start.sh --fixed-route --no-idle-cleanup` | Disables the agent’s 10-minute idle stop. Works with normal startup too. |
+| [`start.sh --no-idle-cleanup`](start.sh) | `./start.sh --no-idle-cleanup` | Disables the agent’s 10-minute idle stop. Also works with `--fixed-route`. |
 | [`stop.sh`](stop.sh) | `./stop.sh --wait` | Stops the saved agents and waits for them and the scheduler to exit. Omit `--wait` to send the stop signals and return immediately. |
 | [`benchmark.py`](benchmark.py) | `./venv/bin/python benchmark.py --run runs/check-2 --requests 2` | Sends workflows sequentially, checks completion, and writes `summary.md` and `measurements.csv` to a new run folder. Default count is 100. |
 | [`prepare_docker.py`](prepare_docker.py) | `./venv/bin/python prepare_docker.py prepare stopped` then `./venv/bin/python prepare_docker.py finalize stopped` | Prepares and verifies `running`, `stopped`, `image_only`, or `missing_image`. `--images-archive` loads saved worker images if needed. For `missing_image`, preload `python:3.12-slim` and pass `--prune-build-cache` on the dedicated VM. |
@@ -87,8 +87,8 @@ run="runs/check-$(date +%Y%m%d-%H%M%S)"
 | [`initialDeploy.sh`](initialDeploy.sh) | `./initialDeploy.sh ImageProcessingWorkflow 1 latency` | Original foreground deployment. Stops every Docker container, resets workflow history, drains the subscription, and starts the scheduler and agents. |
 | [`run_tests.sh`](run_tests.sh) | `./run_tests.sh` | Runs the cost and latency solver tests and the C++ monitoring agent predictor test. |
 | [`resetRoutingDecisions.py`](scheduler/resetRoutingDecisions.py) | `python3 scheduler/resetRoutingDecisions.py ImageProcessingWorkflow 1` | Sets workflow routing to GCP and resets saved timestamps and resource counters. |
-| [`resetLastDecisions.py`](scheduler/resetLastDecisions.py) | `python3 scheduler/resetLastDecisions.py ImageProcessingWorkflow 1 latency` | Clears workflow history and saved decisions. Called by `start.sh --initialize`. |
-| [`cleanup-queue.py`](host-agents/execution-agent/cleanup-queue.py) | `python3 host-agents/execution-agent/cleanup-queue.py vmSubscriber1` | Drains the host subscription. Called by `start.sh --initialize`. |
+| [`resetLastDecisions.py`](scheduler/resetLastDecisions.py) | `./venv/bin/python scheduler/resetLastDecisions.py ImageProcessingWorkflow 1 latency` | Manually clears local workflow history and saved decisions. |
+| [`cleanup-queue.py`](host-agents/execution-agent/cleanup-queue.py) | `./venv/bin/python host-agents/execution-agent/cleanup-queue.py vmSubscriber1` | Manually discards messages received from the subscription during a 15-second window. |
 | [`vmModule.py`](host-agents/execution-agent/vmModule.py) | Started by `start.sh` | Listens on the VM Pub/Sub subscription, runs workers in Docker, and records startup timings. |
 | [`rpsMultiHostSolver.jl`](scheduler/rpsMultiHostSolver.jl) | Started by normal `start.sh` | Runs the Julia routing solver. |
 | [`getWorkflowLogs.py`](log-parser/get-workflow-logs/getWorkflowLogs.py) | Started by normal `start.sh` | Collects GCP workflow logs and updates the scheduler's measurements. Mode `1` runs once and mode `0` polls. |
@@ -199,21 +199,21 @@ On an Ubuntu CloudLab VM with passwordless sudo, run from the checkout. Key path
   --scheduler-key /path/to/schedulerKey.json \
   --project serverless-research-espol
 
-# Start without resetting state.
+# Start the scheduler and agents in latency mode.
 ./start.sh --mode latency
 
 # Stop the processes started by start.sh.
 ./stop.sh
 
-# Explicitly reset workflow history, stop its containers and drain the subscription.
-./start.sh --initialize --mode cost
+# Start with fresh local logs.
+./start.sh --initialize
 ```
 
 Setup installs dependencies, copies missing keys from paths on the VM, configures the project, and builds the agents.
 
-`start.sh` mirrors the startup commands in `initialDeploy.sh`, adding `nohup` and saving agent PIDs in `~/.unfaasener.pids` for `stop.sh`. `--mode` is optional; omission keeps the configured mode. `initialDeploy.sh` is unchanged.
+`start.sh` launches agents with `nohup` and saves their PIDs in `~/.unfaasener.pids` for `stop.sh`. Use `--mode latency` or `--mode cost` to set the scheduler objective in [`scheduler/rankerConfig.ini`](scheduler/rankerConfig.ini). Plain `./start.sh` uses the saved mode.
 
-Only `--initialize` runs the reset steps copied from `initialDeploy.sh`. No automatic warm-up requests are sent. The original log collector still needs completed cloud executions as input; prepare those before starting a fresh experiment. Normal scheduling can update routing after startup.
+`--initialize` clears the VM’s startup, scheduler, execution, adaptive concurrency, log parser, garbage collector, and Docker build logs. Use [`configuration.py`](configuration.py) to set routing explicitly. During normal operation, the scheduler can update routing based on host resources and workflow measurements.
 
 Wait for workflow requests and scheduling work to finish before stopping. Stop sends termination signals to the saved agents and retains containers, images and experiment data. Logs append to `~/unfaasener/scheduler/logs/initialDeploy.log`.
 
