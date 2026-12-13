@@ -306,7 +306,7 @@ if __name__ == "__main__":
     try:
         solver = CIScheduler(triggerType)
     except:
-        logging.info("Scheduler failed to run!")
+        logging.exception("Scheduler failed to run!")
         print("ERROR: Scheduler failed to run!")
     os.remove(str(Path(os.path.dirname(os.path.abspath(__file__)))) + "/lock.txt")
     if (

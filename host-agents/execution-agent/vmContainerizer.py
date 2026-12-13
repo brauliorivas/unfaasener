@@ -95,13 +95,10 @@ def containerize(functionname):
             stdout=output,
             stderr=output,
         )
-        # Create the image from the Dockerfile also copy the function's code
-        subprocess.call(
-            "cd "
-            + functionname
-            + "; docker build . < Dockerfile --tag name:"
-            + functionname,
-            shell=True,
+        subprocess.run(
+            ["docker", "build", "--tag", f"name:{functionname}", "."],
+            cwd=functionname,
+            check=True,
             stdout=output,
             stderr=output,
         )
