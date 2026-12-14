@@ -1,9 +1,19 @@
 #!/bin/bash
 
+usage="Usage: $0 WORKFLOW HOST_COUNT latency|cost [--no-monitor]"
+if [[ ${1:-} == --help ]]; then
+    echo "$usage"
+    exit 0
+fi
+if (( $# < 3 || $# > 4 )) || [[ $# -eq 4 && $4 != --no-monitor ]]; then
+    echo "$usage" >&2
+    exit 1
+fi
+
 workflow="$1"
 hostcount="$2"
 solvingMode="$3"
-mode="resolve"
+pidFour=
 
 # please run this script from the home directory of the unfaasener project
 
@@ -25,13 +35,16 @@ python3 host-agents/execution-agent/cleanup-queue.py vmSubscriber1 vm0
 python3 log-parser/get-workflow-logs/getWorkflowLogs.py $workflow 1 
 
 # running the monitoring scripts and the predictor agent in the background
-cd host-agents/monitoring-agent
-./monitoringAgent &
-pidFour=$!
-sleep 10
+if [[ ${4:-} != --no-monitor ]]; then
+    cd host-agents/monitoring-agent
+    ./monitoringAgent &
+    pidFour=$!
+    sleep 10
+    cd ../..
+fi
 
 # running the vm execution agent in the background
-cd ../execution-agent
+cd host-agents/execution-agent
 python3 vmModule.py vmSubscriber1 vm0 &
 pidOne=$!
 
