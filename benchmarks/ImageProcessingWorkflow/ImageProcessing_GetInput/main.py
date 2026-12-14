@@ -3,6 +3,7 @@ import base64
 import json
 import datetime
 import logging
+import re
 import uuid
 from random import randint
 from sys import getsizeof
@@ -111,11 +112,15 @@ def get(request):
 
 
     executionID = request.headers["Function-Execution-Id"]
+    experiment_id = request.headers.get("X-Experiment-ID", "")
+    experiment_field = ""
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", experiment_id):
+        experiment_field = f" experiment_id={experiment_id}"
     logging.warning(str(reqID))
     print(
         f"Handler entry: function=ImageProcessing_GetInput "
         f"reqID={reqID} T2_ns={handler_entered_ns}"
-        f" handler_entry_unix_ns={handler_entry_unix_ns}",
+        f" handler_entry_unix_ns={handler_entry_unix_ns}{experiment_field}",
         flush=True,
     )
     return executionID

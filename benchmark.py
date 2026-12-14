@@ -1,4 +1,4 @@
-"""Run sequential ImageProcessing workflows and collect their startup measurements."""
+"""Analyze one ImageProcessing experiment from exported GCP and VM records."""
 
 import argparse
 import csv
@@ -6,123 +6,78 @@ import json
 import math
 import re
 import statistics
-import subprocess
-import sys
-import time
-import uuid
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from urllib.error import URLError
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
-WORKERS = [
+GET_INPUT = "ImageProcessing_GetInput"
+WORKERS = tuple(
     f"ImageProcessing_{name}"
     for name in ("Flip", "Rotate", "Filter", "Greyscale", "Resize")
-]
-STARTUP_MEASUREMENTS = (
-    Path(__file__).resolve().parent / "host-agents/execution-agent/data/startupMeasurements.csv"
 )
+RESIZE = WORKERS[-1]
+TIMESTAMPS = ("T0_ns", "T1_ns", "T2_ns")
+PUBLISH_FIELDS = (
+    "function", "reqID", "placement", "attempt", "T2_ns",
+    "handler_entry_unix_ns", "pubsub_publish_time", "pubsub_message_id",
+    "publish_to_entry_ms",
+)
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
-def now():
-    return datetime.now(UTC).isoformat()
+def log_fields(line):
+    return dict(field.split("=", 1) for field in line.split() if "=" in field)
 
 
-def command(*args, timeout=60, **kwargs):
-    return subprocess.run(
-        args, check=True, capture_output=True, text=True, timeout=timeout, **kwargs
-    ).stdout.strip()
+def gcp_handler_entries(paths):
+    seen = set()
+    for path in paths:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(entries, list):
+            raise ValueError(f"Expected a JSON array of Cloud Logging entries in {path}")
+        for entry in entries:
+            payload = entry.get("textPayload") or entry.get("jsonPayload", {}).get("message") or ""
+            for line in payload.splitlines():
+                if not line.startswith("Handler entry: "):
+                    continue
+                fields = log_fields(line)
+                if not re.fullmatch(r"[0-9a-f]{32}", fields.get("reqID", "")):
+                    continue
+                fields["attempt"] = entry.get("labels", {}).get("execution_id", "")
+                key = tuple(fields.get(name) for name in ("function", "reqID", "attempt", "T2_ns"))
+                if key not in seen:
+                    seen.add(key)
+                    yield fields
 
 
-def save(path, value):
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(value, indent=2) + "\n")
-    temporary.replace(path)
-
-
-def send_request(config, payload):
-    """Send once and return the HTTP execution ID; never retry a submission."""
-    token = command("gcloud", "auth", "print-identity-token")
-    request = Request(
-        config["url"],
-        json.dumps(payload).encode(),
-        {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-    )
-    with urlopen(request, timeout=60) as response:
-        return response.read().decode().strip()
-
-
-def find_request(config, execution_id):
-    """Look up one submission's workflow ID and route, without waiting internally."""
-    query = (
-        'resource.type="cloud_function" AND '
-        'resource.labels.function_name="ImageProcessing_GetInput" AND '
-        f"labels.execution_id={json.dumps(execution_id)}"
-    )
-    entries = json.loads(
-        command(
-            "gcloud",
-            "logging",
-            "read",
-            query,
-            f"--project={config['project']}",
-            "--limit=100",
-            "--format=json",
+def publish_measurement(fields, placement):
+    row = {name: fields.get(name, "") for name in PUBLISH_FIELDS}
+    row["placement"] = placement
+    publish_time = row["pubsub_publish_time"]
+    try:
+        published = datetime.fromisoformat(publish_time.replace("Z", "+00:00"))
+        if published.tzinfo is None:
+            return row
+        elapsed = published - EPOCH
+        submicroseconds = re.search(r"\.(\d{7,9})", publish_time)
+        publish_ns = (
+            (elapsed.days * 86400 + elapsed.seconds) * 10**9
+            + elapsed.microseconds * 1000
         )
-    )
-    text = "\n".join(entry.get("textPayload", "") for entry in entries)
-    ids = set(
-        re.findall(
-            r"Handler entry: function=ImageProcessing_GetInput reqID=([0-9a-f]{32})\b",
-            text,
-        )
-    )
-    routes = set(re.findall(r"Routing:::::\s*([0A-Z]+)", text))
-    if len(ids) > 1:
-        raise RuntimeError("Ambiguous workflow request ID in GetInput logs")
-    return {
-        "reqID": next(iter(ids), None),
-        "route": next(iter(routes)) if len(routes) == 1 else None,
-        "getinput_logs": entries,
-    }
+        if submicroseconds:
+            publish_ns += int(submicroseconds[1][6:].ljust(3, "0"))
+        elapsed_ns = int(row["handler_entry_unix_ns"]) - publish_ns
+    except ValueError:
+        return row
+    if elapsed_ns >= 0:
+        row["publish_to_entry_ms"] = elapsed_ns / 1e6
+    return row
 
 
-def check_completion(config, request_ids):
-    """Check a list of workflow IDs in one bucket listing; no waiting or sending."""
-    if any(not re.fullmatch(r"[0-9a-f]{32}", req_id) for req_id in request_ids):
-        raise ValueError("Expected resolved workflow request IDs")
-    token = command("gcloud", "auth", "print-access-token")
-    names, page = [], ""
-    while True:
-        query = urlencode(
-            {
-                "prefix": "resized-",
-                "pageToken": page,
-                "fields": "items(name),nextPageToken",
-            }
-        )
-        url = (
-            f"https://storage.googleapis.com/storage/v1/b/{config['bucket']}/o?{query}"
-        )
-        with urlopen(
-            Request(url, headers={"Authorization": f"Bearer {token}"}), timeout=30
-        ) as response:
-            listing = json.load(response)
-        names.extend(item["name"] for item in listing.get("items", []))
-        page = listing.get("nextPageToken")
-        if not page:
-            break
-    checked_at = now()
-    results = {}
-    for req_id in request_ids:
-        matches = [name for name in names if req_id in name]
-        results[req_id] = {
-            "status": "completed" if matches else "output_not_found",
-            "checked_at": checked_at,
-            "outputs": [f"gs://{config['bucket']}/{name}" for name in matches],
-        }
-    return results
+def write_csv(path, columns, rows):
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def estimate_sample_size(startup_times, confidence=0.95, relative_margin=0.05):
@@ -137,208 +92,177 @@ def estimate_sample_size(startup_times, confidence=0.95, relative_margin=0.05):
     return max(2, math.ceil((z * sd / (relative_margin * mean)) ** 2))
 
 
-def collect(config, folder, requests):
-    """Save this run's timing rows and write a readable report."""
-    ids = {request["reqID"] for request in requests if request.get("reqID")}
-    with STARTUP_MEASUREMENTS.open(newline="") as stream:
-        reader = csv.DictReader(stream)
-        fieldnames = reader.fieldnames
-        rows = [row for row in reader if row["reqID"] in ids]
-    with (folder / "measurements.csv").open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(rows)
-    completed = sum(r["status"] == "completed" for r in requests)
-    completed_ids = {r["reqID"] for r in requests if r["status"] == "completed" and r.get("reqID")}
-    confidence = config.get("confidence", 0.95)
-    relative_margin = config.get("relative_margin", 0.05)
-    estimates = []
+def vm_durations(row):
+    try:
+        t0, t1, t2 = (int(row[key]) for key in TIMESTAMPS)
+    except (TypeError, ValueError):
+        return None
+    if row["status"] == "valid" and t0 <= t1 <= t2:
+        return (t1 - t0) / 1e6, (t2 - t1) / 1e6, (t2 - t0) / 1e6
+    return None
+
+
+def mean_median(values):
+    if not values:
+        return "— / —"
+    return f"{statistics.mean(values):.3f} / {statistics.median(values):.3f}"
+
+
+def summarize(experiment_id, count, completed, vm_rows, publish_rows, confidence, relative_margin):
     lines = [
-        f"# Benchmark: {folder.name}",
+        f"# Experiment {experiment_id}",
         "",
-        f"Requested: {config['requests']}; submissions recorded: {len(requests)}; completed: {completed}.",
-        f"Unresolved workflow IDs: {sum(not r.get('reqID') for r in requests)}.",
-        f"Workflows not observed completed: {len(requests) - completed}; excluded from the analysis below.",
-        "Statistics, missing-row counts and sample-size estimates use only completed workflows.",
+        f"Workflows found in GetInput logs: {count}. Completion observed: {len(completed)}.",
+        f"Completion not observed: {count - len(completed)}. Statistics use completed workflows.",
         "",
-        "Times are milliseconds. Preparation = T1 - T0; Python = T2 - T1; startup = T2 - T0. Startup SD is the sample standard deviation of startup times; n=1 has no estimate.",
+        "## VM startup",
         "",
-        f"Sample-size targets: {confidence:.0%} confidence per worker (significance level alpha = {1-confidence:.0%}), with a ±{relative_margin:.0%} relative margin around the mean startup time.",
+        "Durations are in milliseconds. Preparation = T1 − T0, Python startup = T2 − T1, and total = T2 − T0.",
+        "A missing VM row can also indicate that a worker ran on GCP.",
         "",
-        "| Worker | Valid | Excluded | Requests without a row | Preparation mean | Python mean | Startup mean | Startup SD | Estimated valid samples needed |",
+        "| Worker | Valid | Excluded | Workflows without a VM row | Preparation mean / median | Python mean / median | Startup mean / median | Startup SD | Estimated valid samples needed |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
+    estimates = []
     for worker in WORKERS:
-        samples = [row for row in rows if row["function"] == worker and row["reqID"] in completed_ids]
-        valid = []
-        for row in samples:
-            try:
-                t0, t1, t2 = (int(row[key]) for key in ("T0_ns", "T1_ns", "T2_ns"))
-                if row["status"] == "valid" and t0 <= t1 <= t2:
-                    valid.append(((t1 - t0) / 1e6, (t2 - t1) / 1e6, (t2 - t0) / 1e6))
-            except ValueError, TypeError:
-                pass
-        means = [
-            f"{statistics.mean(s[i] for s in valid):.3f}" if valid else "—"
-            for i in range(3)
+        samples = [
+            row for row in vm_rows if row["function"] == worker and row["reqID"] in completed
         ]
-        spread = (
-            f"{statistics.stdev(s[2] for s in valid):.3f}" if len(valid) > 1 else "—"
-        )
-        missing = len(completed_ids - {row["reqID"] for row in samples})
-        estimate = estimate_sample_size([s[2] for s in valid], confidence, relative_margin)
+        valid = [durations for row in samples if (durations := vm_durations(row)) is not None]
+        preparation, python_startup, startup = zip(*valid) if valid else ([], [], [])
+        spread = f"{statistics.stdev(startup):.3f}" if len(startup) > 1 else "—"
+        missing = len(completed - {row["reqID"] for row in samples})
+        estimate = estimate_sample_size(startup, confidence, relative_margin)
         estimates.append(estimate)
         lines.append(
-            f"| {worker} | {len(valid)} | {len(samples) - len(valid)} | {missing} | {' | '.join(means)} | {spread} | {estimate if estimate is not None else 'N/A'} |"
+            f"| {worker} | {len(valid)} | {len(samples) - len(valid)} | {missing} | "
+            f"{mean_median(preparation)} | {mean_median(python_startup)} | "
+            f"{mean_median(startup)} | {spread} | {estimate if estimate is not None else 'N/A'} |"
         )
     lines += [
         "",
-        "Estimate: N = ceil((z × SD / (relative margin × mean))²), minimum 2. At 95% confidence, z ≈ 1.96.",
-        "N/A: fewer than two valid observations, nonpositive mean, or zero observed SD. More pilot data is needed.",
-        "",
+        f"Sample-size estimates use {confidence:.0%} confidence and a ±{relative_margin:.0%} relative margin around the mean.",
+        "N/A means fewer than two valid samples, a nonpositive mean or zero observed variance.",
     ]
-    if all(n is not None for n in estimates):
-        lines.append(f"**Estimated target for a new run: {max(estimates)} whole-workflow requests**, "
-                     "using the largest worker estimate, provided each request yields one valid observation per worker.")
+    if all(estimate is not None for estimate in estimates):
+        lines.append(
+            f"**Estimated total for a new run: {max(estimates)} workflows**, "
+            "assuming comparable conditions and one independent valid VM measurement per worker per workflow."
+        )
     else:
-        lines.append("**No overall request target yet:** at least one worker lacks an estimable sample size.")
+        lines.append("An overall request target requires an estimate for every VM worker.")
     lines += [
-        "This is the total for a new run, not an additional count. Missing/excluded measurements may require more submissions.",
-        "Significance sets confidence; relative margin sets precision. This estimates a mean, not power for a comparison test.",
-        "Approximate, not guaranteed: assumes independent samples, stable conditions and a normal approximation. Estimate separately by state/session when conditions differ.",
-        "Formula reference: [NIST sample-size guidance](https://www.itl.nist.gov/div898/handbook/ppc/section3/ppc333.htm).",
         "",
-        "Missing rows do not prove a host failure. Completion is checked independently in Storage.",
-        "This run lets container state evolve; it is not a controlled four-state comparison.",
+        "## Pub/Sub publish to handler entry",
+        "",
+        "Durations are in milliseconds, grouped by where each worker ran. "
+        "These measurements use wall clocks and depend on clock synchronization.",
+        "",
+        "| Worker | Placement | Valid | Excluded | Mean / median |",
+        "|---|---|---:|---:|---:|",
     ]
-    (folder / "summary.md").write_text("\n".join(lines) + "\n")
+    for worker in WORKERS:
+        for placement in ("gcp", "vm"):
+            samples = [
+                row["publish_to_entry_ms"] for row in publish_rows
+                if row["function"] == worker and row["placement"] == placement
+                and row["reqID"] in completed
+            ]
+            if samples:
+                durations = [sample for sample in samples if sample != ""]
+                lines.append(
+                    f"| {worker} | {placement} | {len(durations)} | "
+                    f"{len(samples) - len(durations)} | {mean_median(durations)} |"
+                )
+    return "\n".join(lines) + "\n"
 
 
-def run_one_workflow(config, record, save_progress):
-    """Submit one workflow, update its record as it progresses, and return the outcome."""
-    try:
-        deadline = time.monotonic() + config["timeout"]
-        record["execution_id"] = send_request(config, {"message": config["image"]})
-        record["status"] = "submitted"
-        save_progress()
-        while time.monotonic() < deadline:
-            if not record["reqID"]:
-                record.update(find_request(config, record["execution_id"]))
+def collect(args):
+    entries = list(gcp_handler_entries(args.gcp_logs))
+    requests = {
+        fields["reqID"]: fields for fields in entries
+        if fields.get("function") == GET_INPUT and fields.get("experiment_id") == args.experiment_id
+    }
+    if not requests:
+        raise ValueError(f"No GetInput log entries found for experiment {args.experiment_id!r}.")
 
-            req_id = record["reqID"]
-            if req_id:
-                try:
-                    record.update(check_completion(config, [req_id])[req_id])
-                except (TimeoutError, URLError) as exc:
-                    if isinstance(exc, URLError) and not isinstance(exc.reason, TimeoutError):
-                        raise
-                    record["last_check_error"] = str(exc)
-                    record["last_check_error_at"] = now()
-                    print("Image check timed out; will check again within the workflow deadline.", flush=True)
-            save_progress()
-            if record["status"] == "completed":
-                break
-            time.sleep(min(config["poll_interval"], max(0, deadline - time.monotonic())))
-        else:
-            record["status"] = "not_completed_within_deadline" if record["reqID"] else "request_id_unresolved"
-            record["error"] = f"Workflow completion was not observed within {config['timeout']} seconds."
-    except Exception as exc:  # noqa: BLE001 -- Record this request's failure and continue.
-        record["status"] = "failed"
-        record["error"] = str(exc)
-    save_progress()
-    return record
+    publish_rows = [
+        publish_measurement(fields, "gcp") for fields in entries
+        if fields.get("function") in WORKERS and fields["reqID"] in requests
+    ]
+    if args.vm_log:
+        with args.vm_log.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                _, marker, fields_text = line.partition("Startup timing: ")
+                if marker:
+                    fields = log_fields(fields_text)
+                    if fields.get("reqID") in requests and fields.get("function") in WORKERS:
+                        publish_rows.append(publish_measurement(fields, "vm"))
 
+    vm_rows = []
+    vm_columns = ["function", "reqID", "attempt", *TIMESTAMPS, "status"]
+    if args.vm_timings:
+        with args.vm_timings.open(newline="", encoding="utf-8") as stream:
+            reader = csv.DictReader(stream)
+            if not set(vm_columns).issubset(reader.fieldnames or ()):
+                raise ValueError(f"Expected startupMeasurements.csv columns in {args.vm_timings}")
+            vm_columns = reader.fieldnames
+            vm_rows = [row for row in reader if row["reqID"] in requests]
 
-def run_benchmark(config, folder):
-    """Run one sequential experiment. An existing folder is never overwritten."""
-    folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=False)
-    save(folder / "config.json", config)
-    requests, error = [], None
-    requests_path = folder / "requests.json"
+    completed = {
+        row["reqID"] for row in [*publish_rows, *vm_rows]
+        if row["function"] == RESIZE and (row.get("T2_ns") or "").isdecimal()
+    }
+    if args.outputs:
+        # Flip adds the workflow ID to the filename carried through to Resize.
+        with args.outputs.open(encoding="utf-8") as stream:
+            for line in stream:
+                name = line.strip().rsplit("/", 1)[-1]
+                if name.startswith("resized-"):
+                    match = re.search(r"([0-9a-f]{32})flip-left-right-", name)
+                    if match and match[1] in requests:
+                        completed.add(match[1])
 
-    def save_progress():
-        save(requests_path, requests)
-
-    save_progress()
-    try:
-        for index in range(config["requests"]):
-            record = {
-                "number": index + 1,
-                "submitted_at": now(),
-                "reqID": None,
-                "execution_id": None,
-                "status": "submitting",
-            }
-            requests.append(record)
-            save_progress()
-            run_one_workflow(config, record, save_progress)
-            print(
-                f"{index + 1}/{config['requests']} {record['status']}: {record['reqID'] or 'unknown request ID'}",
-                flush=True,
-            )
-
-    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 -- Always preserve partial runs.
-        error = str(exc) or "Interrupted"
-        if requests:
-            requests[-1]["error"] = error
-    finally:
-        save_progress()
-        if requests:
-            try:
-                time.sleep(3)  # Allow the final handler output to reach the host CSV.
-                collect(config, folder, requests)
-            except Exception as exc:  # noqa: BLE001 -- Record collection failures too.
-                error = f"{error or ''} Collection error: {exc}".strip()
-        save(
-            folder / "result.json",
-            {
-                "finished_at": now(),
-                "error": error,
-                "status": "partial" if error else "completed",
-            },
-        )
-    if error:
-        print(error, file=sys.stderr)
-    print(f"Results: {folder.resolve()}")
-    return 1 if error else 0
+    summary = summarize(
+        args.experiment_id, len(requests), completed, vm_rows, publish_rows,
+        args.confidence, args.relative_margin,
+    )
+    args.run.mkdir(parents=True, exist_ok=False)
+    config = {
+        key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()
+    }
+    config["gcp_logs"] = [str(path) for path in args.gcp_logs]
+    (args.run / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    outcomes = [
+        {**fields, "status": "completed" if req_id in completed else "completion_not_observed"}
+        for req_id, fields in sorted(requests.items())
+    ]
+    (args.run / "requests.json").write_text(json.dumps(outcomes, indent=2) + "\n", encoding="utf-8")
+    write_csv(args.run / "measurements.csv", vm_columns, vm_rows)
+    write_csv(args.run / "publish-to-entry.csv", PUBLISH_FIELDS, publish_rows)
+    (args.run / "summary.md").write_text(summary, encoding="utf-8")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run", required=True, type=Path, help="New result folder")
-    parser.add_argument("--requests", type=int, default=100)
-    parser.add_argument("--image", default="test.png")
-    parser.add_argument(
-        "--timeout",
-        type=float,
-        default=1200,
-        help="Completion timeout per request, seconds",
-    )
-    parser.add_argument("--poll-interval", type=float, default=60)
-    parser.add_argument("--confidence", type=float, default=0.95,
-                        help="Confidence level for sample-size estimates (default: 0.95)")
-    parser.add_argument("--relative-margin", type=float, default=0.05,
-                        help="Relative margin for the estimated mean (default: 0.05 = 5%%)")
+    parser.add_argument("--experiment-id", required=True)
+    parser.add_argument("--gcp-logs", required=True, action="append", type=Path,
+                        help="Cloud Logging JSON export. Repeat for multiple files.")
+    parser.add_argument("--vm-timings", type=Path, help="Optional startupMeasurements.csv")
+    parser.add_argument("--vm-log", type=Path, help="Optional executionLogs.log")
+    parser.add_argument("--outputs", type=Path, help="Optional list of final Storage object names")
+    parser.add_argument("--run", required=True, type=Path, help="New results directory")
+    parser.add_argument("--confidence", type=float, default=0.95)
+    parser.add_argument("--relative-margin", type=float, default=0.05)
     args = parser.parse_args()
     if not 0 < args.confidence < 1 or not 0 < args.relative_margin < 1:
-        parser.error("Confidence and relative margin must be between 0 and 1")
-    config = vars(args).copy()
-    del config["run"]
-    config.update(
-        project="serverless-research-espol",
-        url="https://northamerica-northeast1-serverless-research-espol.cloudfunctions.net/ImageProcessing_GetInput",
-        bucket="serverless-research-espol-imageprocessingworkflowstorage",
-        created_at=now(),
-        run_id=uuid.uuid4().hex,
-        sender_python=sys.version,
-        sender_gcloud=command("gcloud", "version"),
-    )
+        parser.error("Confidence and relative margin must be between 0 and 1.")
     try:
-        return run_benchmark(config, args.run)
-    except FileExistsError:
-        parser.error("Run folder already exists; choose a new folder")
+        collect(args)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print(f"Results: {args.run.resolve()}")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

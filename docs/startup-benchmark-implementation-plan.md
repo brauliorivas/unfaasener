@@ -88,14 +88,14 @@ From here, each numbered task is a complete experiment with a useful result to r
 
 Keep UnFaaSener's execution behavior intact. Do not add retries, build locks, scheduling fixes or container-management fixes. Use external preparation and existing configuration to establish experimental conditions. Preserve existing results and record any experiment setup changes.
 
-The sequential runner and reusable request/completion/collection functions live together in `benchmark.py`. The earlier `workflow_requests.py` CLI has been replaced. Reuse these functions where they fit future experiments; do not treat each function as its own task.
+Use `sequential.py` for one-at-a-time submissions or FaaSProfiler for trace replay. Both send an experiment ID. Use `benchmark.py` after either run to join the exported GetInput and worker records.
 
 For all goals:
 
-- Group requests using the run ID and the recorded workflow `reqID`; never guess membership from nearby timestamps. Preserve submissions whose workflow ID could not be resolved.
+- Select the experiment ID from GetInput's handler-entry log and join worker measurements by workflow `reqID`. Sender output records submissions that could not be resolved.
 - Use timing rows with `T0 ≤ T1 ≤ T2` for duration statistics. Preserve and count excluded rows. Keep attempt IDs, and report workers without a host measurement separately. A missing row alone does not establish whether a worker ran in GCP, failed on the host or was never reached.
 - Check workflow completion separately: a matching final image means completion was observed. Record the check time. An absent image means `output_not_found` at that check; after the configured deadline, report `not_completed_within_deadline`, not a proven execution failure.
-- Keep the completion checker reusable: give it a list of request IDs and get their current output status without an internal waiting loop. The experiment runner decides whether and when to check again.
+- Check the final image once per poll. The sequential sender handles the wait and deadline.
 - Save the settings, input, code/dependency versions, host limits and relevant raw records/logs with the run. Do not silently replace failed or excluded requests with additional requests.
 
 ### 7. Run a first 100-request ImageProcessing benchmark

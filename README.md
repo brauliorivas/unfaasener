@@ -30,7 +30,9 @@ Log into the VM, pull the repository in `~/unfaasener`, and run the VM commands 
 | [`resetRoutingDecisions.py`](scheduler/resetRoutingDecisions.py) | `python3 scheduler/resetRoutingDecisions.py ImageProcessingWorkflow 1 [--route 0AAAAA]` | Resets the log cursor and resources. Sets an all-GCP starting route by default, or applies the supplied fixed route. |
 | [`initialDeploy.sh`](initialDeploy.sh) | `./initialDeploy.sh ImageProcessingWorkflow 1 cost [--no-monitor]` | Starts the agents in the foreground. `--no-monitor` skips the monitoring agent. |
 | [`stop.sh`](stop.sh) | `./stop.sh --wait` | Stops the run launched by `initialDeploy.sh` and waits for it to exit. Omit `--wait` to return after sending the stop signal. |
-| [`benchmark.py`](benchmark.py) | `./venv/bin/python benchmark.py --run runs/check-2 --requests 2` | Sends workflows sequentially, checks completion, and writes `summary.md` and `measurements.csv` to a new run folder. Default count is 100. |
+| [`sequential.py`](sequential.py) | `python3 sequential.py --requests 2` | Sends ImageProcessing requests one at a time, waits for each final image, and prints the experiment ID. |
+| [`download_experiment_logs.py`](download_experiment_logs.py) | `python3 download_experiment_logs.py ID` | Downloads the experiment's GCP logs to `getinput.json` and `workers.json`. |
+| [`benchmark.py`](benchmark.py) | `python3 benchmark.py --experiment-id ID --gcp-logs getinput.json --gcp-logs workers.json --run runs/image` | Analyzes an experiment from saved GCP and optional VM logs. |
 | [`vmContainerizer.py`](host-agents/execution-agent/vmContainerizer.py) | `python vmContainerizer.py ImageProcessing_Flip` from `host-agents/execution-agent` with the VM virtual environment active | Downloads deployed GCP function source and builds the local Docker image. See [build VM worker images](#build-vm-worker-images). |
 | [`containerize_image_workflow.sh`](host-agents/execution-agent/containerize_image_workflow.sh) | `./host-agents/execution-agent/containerize_image_workflow.sh` with the VM virtual environment active | Builds local Docker images for all five Image Processing workers. |
 | [`wake_image_workflow.sh`](host-agents/execution-agent/wake_image_workflow.sh) | `./host-agents/execution-agent/wake_image_workflow.sh` | Creates and starts one idle container per worker image. |
@@ -65,13 +67,15 @@ To get all five worker containers ready after building the images, run `./host-a
 With the FaaSProfiler submodule initialized and configured, run the three-request smoke trace.
 
 ```bash
+export FAAS_EXPERIMENT_ID="trace-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+printf '%s\n' "$FAAS_EXPERIMENT_ID"
 export FAAS_ENDPOINT_URL="https://northamerica-northeast1-serverless-research-espol.cloudfunctions.net/ImageProcessing_GetInput"
 token=$(gcloud auth print-identity-token) &&
     export FAAS_AUTHORIZATION="Bearer $token" &&
     (cd tools/faas-profiler && uv run ./WorkloadInvoker -c ../../trace.json)
 ```
 
-For an Azure replay, replace `../../trace.json` with `../../trace/replay-PAIR_ID.json`. Read worker timings from Cloud Logging or the VM's [execution log](#watching-logs-on-the-remote-host).
+For an Azure replay, regenerate the config with `azure_trace.py export` to include the experiment header, then use `../../trace/replay-PAIR_ID.json`. Generate a fresh `FAAS_EXPERIMENT_ID` for each replay and save it for [analysis](#analyzing-an-experiment).
 
 ### Fixed-route benchmark order
 
@@ -86,11 +90,10 @@ source venv/bin/activate
 
 `0AAAAA` keeps GetInput on GCP and sends Flip, Rotate, Filter, Greyscale, and Resize to the VM. `0A0000` offloads Flip only. The route reset writes all four routing fields and disables adaptive concurrency for an explicit route. Under load, the VM can still forward work to GCP.
 
-The launcher stops existing containers. Wait until the execution agent is listening on `vmSubscriber1`, then prepare the Docker state for your trial. Send traffic from a second terminal using [FaaSProfiler](#trace-replay) or run the sequential benchmark on the VM.
+The launcher stops existing containers. Wait until the execution agent is listening on `vmSubscriber1`, then prepare the Docker state for your trial. Send traffic from a second terminal using [FaaSProfiler](#trace-replay) or use the sequential sender.
 
 ```bash
-source venv/bin/activate
-python3 benchmark.py --run "runs/check-$(date +%Y%m%d-%H%M%S)" --requests 2
+python3 sequential.py --requests 2
 ```
 
 To return to adaptive routing, stop the agents, run the reset command without `--route`, and launch without `--no-monitor`.
@@ -254,70 +257,69 @@ tail -n 100 -F ~/unfaasener/host-agents/execution-agent/logs/executionLogs.log |
 
 For request verification, see [Manual request verification](docs/manual-request-verification.md).
 
+### Where timing measurements are stored
 
-### Running the 100-request benchmark
+| Source | Location | What it records |
+| --- | --- | --- |
+| VM timing CSV | `~/unfaasener/host-agents/execution-agent/data/startupMeasurements.csv` | Raw worker timestamps in nanoseconds. T0 is entry into the VM's Pub/Sub callback, T1 is immediately before Docker exec, and T2 is entry into the Python handler. |
+| VM execution log | `~/unfaasener/host-agents/execution-agent/logs/executionLogs.log` | `Startup timing:` lines include T0/T1/T2, the broker's Pub/Sub publish time, and the handler entry Unix timestamp. |
+| GCP Cloud Logging | `Handler entry:` lines for the ImageProcessing functions, exported to JSON for analysis | T2 and the handler entry Unix timestamp. Worker lines include the Pub/Sub publish time. GetInput also records the experiment ID when the sender provides it. |
 
-Run the sender on the prepared VM with `gcloud` logged in. The account needs
-function invocation, log reading, and bucket listing access. The image must
-already exist in the input bucket.
+T0 and T1 are VM measurements. To compare VM and GCP worker startup, subtract the Pub/Sub publish time from the handler entry Unix timestamp on each platform.
+
+### Sending sequential requests
+
+Run from any host with `gcloud` logged in and access to invoke GetInput, read Cloud Logging, and list the output bucket. The input image must already be in Storage.
 
 ```bash
-./venv/bin/python benchmark.py --run runs/image-100
+python3 sequential.py --requests 100
 ```
 
-Defaults: 100 sequential ImageProcessing requests, `test.png`, checks every
-60 seconds, and a 1,200-second completion deadline per request. For a short check:
+- Defaults are `test.png`, a 60-second poll interval, and a 1,200-second per-workflow deadline.
+- The sender prints one experiment ID for the run. Set your own with `--experiment-id ID`.
+- It waits for each final image, then advances. It also advances after failures or timeouts. Timed-out workflows may finish later.
+
+### Analyzing an experiment
+
+GetInput must be deployed with experiment logging enabled before collecting data. Both senders pass `X-Experiment-ID`. GetInput logs it alongside `reqID`, which joins the workflow's GCP and VM records.
+
+With `gcloud` logged in, export both GCP log files for the experiment. Replace `trace-123` with your experiment ID.
 
 ```bash
-./venv/bin/python benchmark.py --run runs/image-check --requests 2
+python3 download_experiment_logs.py trace-123 --output-dir runs/trace-123/logs
 ```
 
-The run folder must be new. It contains:
+- `getinput.json` identifies the workflow requests in the experiment.
+- `workers.json` contains their GCP worker timings. For an all-VM run, it contains `[]`.
+- The default lookback is one day. Use `--freshness 7d` if needed to cover the run. Omit `--output-dir` to write both files in your current directory.
 
-- `config.json`: benchmark settings and sender versions.
-- `requests.json`: every submission, its workflow ID, route, final image and check time.
-- `measurements.csv`: all this run's timing rows, including failed workflows and excluded rows.
-- `summary.md`: completion/failure counts; statistics and sample-size estimates use only completed workflows.
-- `result.json`: whether the run finished or stopped early, and any error.
+For VM runs, copy the [VM timing files](#where-timing-measurements-are-stored) to the machine where you will run the analyzer, or pass their paths directly if running on the VM.
 
-The summary also estimates the valid startup measurements needed per worker for
-**95% confidence (5% significance level)** and a **±5% relative margin around the
-mean**. These are separate targets, configurable with `--confidence 0.95` and
-`--relative-margin 0.05`, and are printed in the report and saved in `config.json`.
-It uses `ceil((z × SD / (relative_margin × mean))²)` and takes the largest worker
-estimate as the target for a new run, assuming one valid observation per worker
-per workflow. This is a new run's total, not an additional count. Missing or
-excluded measurements may require more submissions. Insufficient or zero-variance
-pilot data is marked `N/A`, without an overall recommendation.
+```bash
+python3 benchmark.py --experiment-id trace-123 \
+    --gcp-logs runs/trace-123/logs/getinput.json --gcp-logs runs/trace-123/logs/workers.json \
+    --vm-timings startupMeasurements.csv --vm-log executionLogs.log \
+    --run runs/trace-123/report
+```
 
-The estimate assumes independent observations and comparable, stable conditions;
-it is approximate, not an exact guarantee or a power calculation for comparing
-systems. For the later four-state experiment, estimate each state separately.
+The analyzer reads local files at the paths you pass. Relative paths start in your current directory.
 
-The loop sends one request, resolves its workflow ID, and checks for its final
-image. On a submission/check error, unresolved ID or completion deadline, it
-records that request's outcome and continues to the next. The configured count
-includes failed requests; the script never resends or replaces them. Network
-read timeouts during image checks still retry after the polling interval within
-the same deadline. Other request errors (including permission errors) are recorded
-as failed and advance the loop.
+| Flag | Purpose |
+| --- | --- |
+| `--experiment-id ID` | Required. Match GetInput's experiment ID exactly, then use its `reqID` values to find the worker records. |
+| `--gcp-logs FILE` | Required, including for VM runs. Read the JSON export containing GetInput and any GCP worker entries. Repeat for multiple exports. |
+| `--vm-timings FILE` | Optional `startupMeasurements.csv` for the VM T0/T1/T2 breakdown. |
+| `--vm-log FILE` | Optional `executionLogs.log` for VM Pub/Sub-to-handler timing. |
+| `--outputs FILE` | Optional list of final Storage object names, one per line, to confirm completion in addition to Resize timing records. |
+| `--run DIR` | Required. Write reports to this new directory. |
+| `--confidence FLOAT` | Confidence level for the sample-size estimate. The default is `0.95`. |
+| `--relative-margin FLOAT` | Relative margin around the mean for the sample-size estimate. The default is `0.05` (±5%). |
 
-`requests.json` preserves every request, status and error. The CSV retains all
-matching measurements, but the Markdown analysis excludes every row belonging
-to a workflow not marked `completed`. Failed/completion counts remain visible.
-A request marked failed or timed out may still finish later; moving on can
-therefore overlap with its remaining work. Outcomes are not rechecked afterward.
-`result.json` reports `completed` when the request loop and collection finish,
-even if individual requests failed. Interruptions and run-level errors such as
-failure to save/collect results still leave a partial run.
+Omit the VM flags for GCP-only runs.
 
-Prepare the host before running the benchmark. At the end, it reads the VM’s
-`host-agents/execution-agent/data/startupMeasurements.csv` and saves rows that
-match this run’s request IDs.
-Images and containers are retained throughout the run. This is not yet the
-four-state comparison. Review `result.json` alongside the summary after a partial run.
+- `summary.md` reports completion, mean and median latencies, and VM sample-size estimates.
+- `requests.json` lists workflows observed in the experiment's GetInput logs and their completion status.
+- `measurements.csv` contains VM T0/T1/T2 rows. `publish-to-entry.csv` contains GCP and VM publish-to-handler measurements.
+- `config.json` records the analysis inputs and options.
 
-Reusable functions remain in `benchmark.py`: `send_request(config, payload)`,
-`check_completion(config, request_ids)` and `collect(config, folder, requests)`.
-The completion checker accepts a list and does not wait internally. For
-scheduled arrivals, use [FaaSProfiler](#trace-replay).
+The estimate uses `ceil((z × SD / (relative_margin × mean))²)`. The largest worker estimate gives the total for a comparable new run with one valid VM observation per worker per workflow.

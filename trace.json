@@ -10,7 +10,10 @@
       "url_from_env": "FAAS_ENDPOINT_URL",
       "data": {"message": "test.png"},
       "interarrivals_list": [1, 2, 10],
-      "headers_from_env": {"Authorization": "FAAS_AUTHORIZATION"}
+      "headers_from_env": {
+        "Authorization": "FAAS_AUTHORIZATION",
+        "X-Experiment-ID": "FAAS_EXPERIMENT_ID"
+      }
     }
   },
   "perf_monitoring": {
