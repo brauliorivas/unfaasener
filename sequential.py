@@ -3,17 +3,16 @@
 import argparse
 import json
 import math
+import os
 import re
 import subprocess
 import time
-import uuid
 from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 PROJECT = "serverless-research-espol"
 FUNCTION = "ImageProcessing_GetInput"
-URL = f"https://northamerica-northeast1-{PROJECT}.cloudfunctions.net/{FUNCTION}"
 BUCKET = f"{PROJECT}-imageprocessingworkflowstorage"
 
 
@@ -23,13 +22,12 @@ def gcloud(*args):
     ).stdout.strip()
 
 
-def send_request(image, experiment_id):
-    token = gcloud("auth", "print-identity-token")
+def send_request(url, authorization, experiment_id, image):
     request = Request(
-        URL,
+        url,
         json.dumps({"message": image}).encode(),
         {
-            "Authorization": f"Bearer {token}",
+            "Authorization": authorization,
             "Content-Type": "application/json",
             "X-Experiment-ID": experiment_id,
         },
@@ -102,7 +100,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--requests", type=int, default=100)
     parser.add_argument("--image", default="test.png")
-    parser.add_argument("--experiment-id", default=f"sequential-{uuid.uuid4().hex}")
     parser.add_argument("--timeout", type=float, default=1200, help="Seconds per workflow")
     parser.add_argument("--poll-interval", type=float, default=60, help="Seconds between checks")
     args = parser.parse_args()
@@ -111,18 +108,24 @@ def main():
         not math.isfinite(value) or value <= 0 for value in (args.timeout, args.poll_interval)
     ):
         parser.error("Request count, timeout and poll interval must be finite and positive.")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", args.experiment_id):
+    env_names = ("FAAS_ENDPOINT_URL", "FAAS_AUTHORIZATION", "FAAS_EXPERIMENT_ID")
+    missing = [name for name in env_names if not os.environ.get(name)]
+    if missing:
+        parser.error(f"Set {', '.join(missing)} before starting the sender.")
+    url, authorization, experiment_id = (os.environ[name] for name in env_names)
+
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", experiment_id):
         parser.error(
-            "Use an experiment ID of up to 128 letters, digits, dots, underscores or hyphens, "
+            "FAAS_EXPERIMENT_ID must be up to 128 letters, digits, dots, underscores or hyphens, "
             "starting with a letter or digit."
         )
 
-    print(f"Experiment ID: {args.experiment_id}", flush=True)
+    print(f"Experiment ID: {experiment_id}", flush=True)
     for index in range(1, args.requests + 1):
         print(f"{index}/{args.requests} sending", flush=True)
         try:
             deadline = time.monotonic() + args.timeout
-            execution_id = send_request(args.image, args.experiment_id)
+            execution_id = send_request(url, authorization, experiment_id, args.image)
             status, identifier = wait_for_completion(execution_id, deadline, args.poll_interval)
             print(f"{index}/{args.requests} {status}: {identifier}", flush=True)
         except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:

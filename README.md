@@ -55,6 +55,17 @@ docker image ls name
 
 To get all five worker containers ready after building the images, run `./host-agents/execution-agent/wake_image_workflow.sh` after `initialDeploy.sh` has started the agents and before you send requests. New containers stay idle with `tail -F /etc/hosts` until a VM request arrives.
 
+### Sender environment
+
+Set these variables before running either `sequential.py` or FaaSProfiler. Use a fresh experiment ID for each run you want to analyze separately.
+
+```bash
+export FAAS_ENDPOINT_URL="https://northamerica-northeast1-serverless-research-espol.cloudfunctions.net/ImageProcessing_GetInput"
+export FAAS_EXPERIMENT_ID="image-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+faas_identity_token=$(gcloud auth print-identity-token) &&
+    export FAAS_AUTHORIZATION="Bearer $faas_identity_token"
+```
+
 ### Trace replay
 
 | Script | Command | What it does |
@@ -64,18 +75,13 @@ To get all five worker containers ready after building the images, run `./host-a
 | [FaaSProfiler `configure.sh`](tools/faas-profiler/configure.sh) | `(cd tools/faas-profiler && bash configure.sh)` | One-time setup per checkout. Records local paths and creates `logs/` and `data_archive/`. Requires `sponge` from `moreutils`. `wsk` is only needed for OpenWhisk mode. |
 | [FaaSProfiler `WorkloadInvoker`](tools/faas-profiler/WorkloadInvoker) | `(cd tools/faas-profiler && uv run ./WorkloadInvoker -c ../../trace.json)` | Sends authenticated HTTP requests on the configured schedule. Writes sender logs to `tools/faas-profiler/logs/SWI.log`. |
 
-With the FaaSProfiler submodule initialized and configured, run the three-request smoke trace.
+With the submodule initialized and the [sender environment](#sender-environment) loaded, run the three-request smoke trace.
 
 ```bash
-export FAAS_EXPERIMENT_ID="trace-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
-printf '%s\n' "$FAAS_EXPERIMENT_ID"
-export FAAS_ENDPOINT_URL="https://northamerica-northeast1-serverless-research-espol.cloudfunctions.net/ImageProcessing_GetInput"
-token=$(gcloud auth print-identity-token) &&
-    export FAAS_AUTHORIZATION="Bearer $token" &&
-    (cd tools/faas-profiler && uv run ./WorkloadInvoker -c ../../trace.json)
+(cd tools/faas-profiler && uv run ./WorkloadInvoker -c ../../trace.json)
 ```
 
-For an Azure replay, regenerate the config with `azure_trace.py export` to include the experiment header, then use `../../trace/replay-PAIR_ID.json`. Generate a fresh `FAAS_EXPERIMENT_ID` for each replay and save it for [analysis](#analyzing-an-experiment).
+For an Azure replay, regenerate the config with `azure_trace.py export` to include the experiment header, then use `../../trace/replay-PAIR_ID.json`.
 
 ### Fixed-route benchmark order
 
@@ -90,7 +96,7 @@ source venv/bin/activate
 
 `0AAAAA` keeps GetInput on GCP and sends Flip, Rotate, Filter, Greyscale, and Resize to the VM. `0A0000` offloads Flip only. The route reset writes all four routing fields and disables adaptive concurrency for an explicit route. Under load, the VM can still forward work to GCP.
 
-The launcher stops existing containers. Wait until the execution agent is listening on `vmSubscriber1`, then prepare the Docker state for your trial. Send traffic from a second terminal using [FaaSProfiler](#trace-replay) or use the sequential sender.
+The launcher stops existing containers. Wait until the execution agent is listening on `vmSubscriber1`, then prepare the Docker state for your trial. Load the [sender environment](#sender-environment) in a second terminal, then send traffic using [FaaSProfiler](#trace-replay) or the sequential sender.
 
 ```bash
 python3 sequential.py --requests 2
@@ -269,14 +275,14 @@ T0 and T1 are VM measurements. To compare VM and GCP worker startup, subtract th
 
 ### Sending sequential requests
 
-Run from any host with `gcloud` logged in and access to invoke GetInput, read Cloud Logging, and list the output bucket. The input image must already be in Storage.
+Load the [sender environment](#sender-environment) first. The sender also uses your `gcloud` login to read Cloud Logging and check the output bucket. The input image must already be in Storage.
 
 ```bash
 python3 sequential.py --requests 100
 ```
 
 - Defaults are `test.png`, a 60-second poll interval, and a 1,200-second per-workflow deadline.
-- The sender prints one experiment ID for the run. Set your own with `--experiment-id ID`.
+- The sender prints `FAAS_EXPERIMENT_ID` at the start. Use that ID for log export and analysis.
 - It waits for each final image, then advances. It also advances after failures or timeouts. Timed-out workflows may finish later.
 
 ### Analyzing an experiment
