@@ -93,4 +93,4 @@ bash -e setup.sh
 bash -e build.sh
 sudo systemctl enable --now docker
 
-echo 'Setup complete. Start with ./start.sh.'
+echo 'Setup complete. See the README for routing setup and initialDeploy.sh.'
