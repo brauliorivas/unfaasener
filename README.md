@@ -25,17 +25,33 @@ Log into the VM, pull the repository in `~/unfaasener`, and run the VM commands 
 
 | Script | Command | What it does |
 | --- | --- | --- |
-| [`profile.py`](profile.py) | Select this file as the CloudLab experiment profile | Creates one configurable VM or bare-metal node. |
 | [`short_setup.sh`](short_setup.sh) | `./short_setup.sh` | Calls `full_setup.sh` with the default project and the three key files in `keys/`. |
 | [`full_setup.sh`](full_setup.sh) | `./full_setup.sh --host-key /path/host.json --monitor-key /path/monitor.json --scheduler-key /path/scheduler.json --project PROJECT_ID` | Prepares the VM, prompts for Google login, copies missing keys, and builds UnFaaSener. Use for custom keys or a different project. |
-| [`configuration.py`](configuration.py) | `./venv/bin/python configuration.py --route 0AAAAA` or `./venv/bin/python configuration.py --defaults` | Updates the Datastore route and the VM’s scheduler settings. `0AAAAA` offloads all five workers, `0A0000` offloads Flip only, and `--defaults` applies all-GCP routing (`000000`) and scheduler defaults. |
-| [`start.sh`](start.sh) | `./start.sh` | Starts the normal agents and scheduler. `--mode latency` or `--mode cost` selects the objective. `--initialize` clears local agent and Docker build logs before startup. |
-| [`start.sh --fixed-route`](start.sh) | `./start.sh --fixed-route` | Starts just the execution agent for a route already set by `configuration.py`. |
-| [`start.sh --no-idle-cleanup`](start.sh) | `./start.sh --no-idle-cleanup` | Disables the agent’s 10-minute idle stop. Also works with `--fixed-route`. |
-| [`stop.sh`](stop.sh) | `./stop.sh --wait` | Stops the saved agents and waits for them and the scheduler to exit. Omit `--wait` to send the stop signals and return immediately. |
+| [`resetRoutingDecisions.py`](scheduler/resetRoutingDecisions.py) | `python3 scheduler/resetRoutingDecisions.py ImageProcessingWorkflow 1 [--route 0AAAAA]` | Resets the log cursor and resources. Sets an all-GCP starting route by default, or applies the supplied fixed route. |
+| [`initialDeploy.sh`](initialDeploy.sh) | `./initialDeploy.sh ImageProcessingWorkflow 1 cost [--no-monitor]` | Starts the agents in the foreground. `--no-monitor` skips the monitoring agent. |
+| [`stop.sh`](stop.sh) | `./stop.sh --wait` | Stops the run launched by `initialDeploy.sh` and waits for it to exit. Omit `--wait` to return after sending the stop signal. |
 | [`benchmark.py`](benchmark.py) | `./venv/bin/python benchmark.py --run runs/check-2 --requests 2` | Sends workflows sequentially, checks completion, and writes `summary.md` and `measurements.csv` to a new run folder. Default count is 100. |
-| [`prepare_docker.py`](prepare_docker.py) | `./venv/bin/python prepare_docker.py prepare stopped` then `./venv/bin/python prepare_docker.py finalize stopped` | Prepares and verifies `running`, `stopped`, `image_only`, or `missing_image`. `--images-archive` loads saved worker images if needed. For `missing_image`, preload `python:3.12-slim` and pass `--prune-build-cache` on the dedicated VM. |
+| [`vmContainerizer.py`](host-agents/execution-agent/vmContainerizer.py) | `python vmContainerizer.py ImageProcessing_Flip` from `host-agents/execution-agent` with the VM virtual environment active | Downloads deployed GCP function source and builds the local Docker image. See [build VM worker images](#build-vm-worker-images). |
+| [`containerize_image_workflow.sh`](host-agents/execution-agent/containerize_image_workflow.sh) | `./host-agents/execution-agent/containerize_image_workflow.sh` with the VM virtual environment active | Builds local Docker images for all five Image Processing workers. |
+| [`wake_image_workflow.sh`](host-agents/execution-agent/wake_image_workflow.sh) | `./host-agents/execution-agent/wake_image_workflow.sh` | Creates and starts one idle container per worker image. |
 | [`manageHostTopic.py`](manageHostTopic.py) | `python3 manageHostTopic.py --project_id PROJECT_ID --create` or `python3 manageHostTopic.py --project_id PROJECT_ID --delete --index N` | Creates the next free VM topic and subscription or deletes the pair for index `N`. Uses Google application credentials. |
+
+### Build VM worker images
+
+Run this on the VM after setup. The builder uses the project in `project-config.ini` and the host key `host-agents/execution-agent/vmExeModule.json`.
+
+```bash
+cd ~/unfaasener
+source venv/bin/activate
+./host-agents/execution-agent/containerize_image_workflow.sh
+docker image ls name
+```
+
+- Run the single-worker command from the table to build one image.
+- Watch `tail -n 50 -F ~/unfaasener/host-agents/execution-agent/output2.log` in a second terminal. The terminal’s `100%` shows the source download completed. Docker progress and errors go to the log.
+- The batch script downloads fresh sources into a temporary directory on every run. When calling `vmContainerizer.py` directly after a redeploy, move the old worker ZIP and extracted directory aside first.
+
+To get all five worker containers ready after building the images, run `./host-agents/execution-agent/wake_image_workflow.sh` after `initialDeploy.sh` has started the agents and before you send requests. New containers stay idle with `tail -F /etc/hosts` until a VM request arrives.
 
 ### Trace replay
 
@@ -59,22 +75,25 @@ For an Azure replay, replace `../../trace.json` with `../../trace/replay-PAIR_ID
 
 ### Fixed-route benchmark order
 
-```bash
-./short_setup.sh   # Fresh Ubuntu 22.04 or 24.04 VM. Passwordless sudo required.
-gcloud auth login --no-launch-browser  # VM login, if needed.
-run="runs/check-$(date +%Y%m%d-%H%M%S)"
+On the VM, activate the environment and launch UnFaaSener in the foreground.
 
+```bash
+source venv/bin/activate
 ./stop.sh --wait &&
-    ./venv/bin/python configuration.py --route 0AAAAA &&
-    ./start.sh --fixed-route &&
-    ./venv/bin/python benchmark.py --run "$run" --requests 2
+    python3 scheduler/resetRoutingDecisions.py ImageProcessingWorkflow 1 --route 0AAAAA &&
+    ./initialDeploy.sh ImageProcessingWorkflow 1 cost --no-monitor
 ```
 
-- **Sender** — the VM’s Python virtual environment and an authenticated `gcloud` session.
-- **Docker trial** — stop agents → prepare → separate warm-up if required → finalize → start fixed-route agent → send one measured workflow.
-- **Workflow warm-up** — start fixed-route agent → send one unmeasured workflow → wait for completion and idle workers → stop agents before `finalize`.
-- **Return to normal operation** — wait for workflows to finish → stop agents → apply `--defaults` → start normally.
-- **Check progress** — [agent and worker logs](#watching-logs-on-the-remote-host). Docker builds append to `~/unfaasener/host-agents/execution-agent/output2.log` on the VM.
+`0AAAAA` keeps GetInput on GCP and sends Flip, Rotate, Filter, Greyscale, and Resize to the VM. `0A0000` offloads Flip only. The route reset writes all four routing fields and disables adaptive concurrency for an explicit route. Under load, the VM can still forward work to GCP.
+
+The launcher stops existing containers. Wait until the execution agent is listening on `vmSubscriber1`, then prepare the Docker state for your trial. Send traffic from a second terminal using [FaaSProfiler](#trace-replay) or run the sequential benchmark on the VM.
+
+```bash
+source venv/bin/activate
+python3 benchmark.py --run "runs/check-$(date +%Y%m%d-%H%M%S)" --requests 2
+```
+
+To return to adaptive routing, stop the agents, run the reset command without `--route`, and launch without `--no-monitor`.
 
 ### On the VM or in a development checkout
 
@@ -84,15 +103,13 @@ run="runs/check-$(date +%Y%m%d-%H%M%S)"
 | [`setupJulia.jl`](setupJulia.jl) | `julia setupJulia.jl` | Installs Julia solver dependencies. Called by `setup.sh`. |
 | [`build.sh`](build.sh) | `./build.sh` | Builds the monitoring agent via `compile.sh`. |
 | [`compile.sh`](host-agents/monitoring-agent/compile.sh) | `cd host-agents/monitoring-agent && bash compile.sh` | Compiles the C++ monitoring agent. |
-| [`initialDeploy.sh`](initialDeploy.sh) | `./initialDeploy.sh ImageProcessingWorkflow 1 latency` | Original foreground deployment. Stops every Docker container, resets workflow history, drains the subscription, and starts the scheduler and agents. |
 | [`run_tests.sh`](run_tests.sh) | `./run_tests.sh` | Runs the cost and latency solver tests and the C++ monitoring agent predictor test. |
-| [`resetRoutingDecisions.py`](scheduler/resetRoutingDecisions.py) | `python3 scheduler/resetRoutingDecisions.py ImageProcessingWorkflow 1` | Sets workflow routing to GCP and resets saved timestamps and resource counters. |
 | [`resetLastDecisions.py`](scheduler/resetLastDecisions.py) | `./venv/bin/python scheduler/resetLastDecisions.py ImageProcessingWorkflow 1 latency` | Manually clears local workflow history and saved decisions. |
 | [`cleanup-queue.py`](host-agents/execution-agent/cleanup-queue.py) | `./venv/bin/python host-agents/execution-agent/cleanup-queue.py vmSubscriber1` | Manually discards messages received from the subscription during a 15-second window. |
-| [`vmModule.py`](host-agents/execution-agent/vmModule.py) | Started by `start.sh` | Listens on the VM Pub/Sub subscription, runs workers in Docker, and records startup timings. |
-| [`rpsMultiHostSolver.jl`](scheduler/rpsMultiHostSolver.jl) | Started by normal `start.sh` | Runs the Julia routing solver. |
-| [`getWorkflowLogs.py`](log-parser/get-workflow-logs/getWorkflowLogs.py) | Started by normal `start.sh` | Collects GCP workflow logs and updates the scheduler's measurements. Mode `1` runs once and mode `0` polls. |
-| [`garbageCollector.py`](scheduler/garbageCollector.py) | Started by normal `start.sh` | Periodically removes stale Datastore records used by workflow join stages. |
+| [`vmModule.py`](host-agents/execution-agent/vmModule.py) | Started by `initialDeploy.sh` | Listens on the VM Pub/Sub subscription, runs workers in Docker, and records startup timings. |
+| [`rpsMultiHostSolver.jl`](scheduler/rpsMultiHostSolver.jl) | Started by `initialDeploy.sh` | Runs the Julia routing solver. |
+| [`getWorkflowLogs.py`](log-parser/get-workflow-logs/getWorkflowLogs.py) | Started by `initialDeploy.sh` | Collects GCP workflow logs and updates the scheduler's measurements. Mode `1` runs once and mode `0` polls. |
+| [`garbageCollector.py`](scheduler/garbageCollector.py) | Started by `initialDeploy.sh` | Periodically removes stale Datastore records used by workflow join stages. |
 | [`init.sh`](host-agents/execution-agent/init.sh) | Inside a worker image, `bash /app/init.sh PAYLOAD REQUEST_ID` | Passes the two arguments to the worker’s `main.py`. |
 
 ### Benchmark deployment scripts
@@ -172,7 +189,7 @@ Changes so far:
 - Fixed Julia JSON parser compatibility and adjusted the existing CI test launcher.
 - Updated Image Processing's bucket names and pinned `Werkzeug==2.3.8` for Flask 2.1 compatibility.
 - Raised `ImageProcessing_GetInput` to 256 MiB and matched its workflow memory metadata.
-- Added `full_setup.sh`, `start.sh` and `stop.sh` for the host lifecycle. `setup.sh` keeps an existing Docker installation.
+- Added `full_setup.sh` and `stop.sh` for the host lifecycle. `setup.sh` keeps an existing Docker installation.
 - Offloaded images use Python 3.12, `setuptools<81` for the old Datastore SDK, and files owned by the original `bin` runtime user.
 
 ## GCP and offload host setup
@@ -199,32 +216,26 @@ On an Ubuntu CloudLab VM with passwordless sudo, run from the checkout. Key path
   --scheduler-key /path/to/schedulerKey.json \
   --project serverless-research-espol
 
-# Start the scheduler and agents in latency mode.
-./start.sh --mode latency
-
-# Stop the processes started by start.sh.
-./stop.sh
-
-# Start with fresh local logs.
-./start.sh --initialize
 ```
 
-Setup installs dependencies, copies missing keys from paths on the VM, configures the project, and builds the agents.
+Setup installs dependencies, copies missing keys from paths on the VM, configures the project, and builds the agents. To set an all-GCP starting route and launch the normal scheduler, run:
 
-`start.sh` launches agents with `nohup` and saves their PIDs in `~/.unfaasener.pids` for `stop.sh`. Use `--mode latency` or `--mode cost` to set the scheduler objective in [`scheduler/rankerConfig.ini`](scheduler/rankerConfig.ini). Plain `./start.sh` uses the saved mode.
+```bash
+source venv/bin/activate
+python3 scheduler/resetRoutingDecisions.py ImageProcessingWorkflow 1 &&
+    ./initialDeploy.sh ImageProcessingWorkflow 1 latency
+```
 
-`--initialize` clears the VM’s startup, scheduler, execution, adaptive concurrency, log parser, garbage collector, and Docker build logs. Use [`configuration.py`](configuration.py) to set routing explicitly. During normal operation, the scheduler can update routing based on host resources and workflow measurements.
-
-Wait for workflow requests and scheduling work to finish before stopping. Stop sends termination signals to the saved agents and retains containers, images and experiment data. Logs append to `~/unfaasener/scheduler/logs/initialDeploy.log`.
+The third argument selects the scheduler objective (`latency` or `cost`). Stop the agents from a second terminal with `./stop.sh --wait`.
 
 ### Watching logs on the remote host
 
 After SSH'ing into the host, run any of these commands directly there. Each shows the last 100 lines and follows new output. Press `Ctrl+C` to stop watching; the agents keep running.
 
-Watch the combined agent output, including Julia solver output and errors:
+Agent startup messages and Julia output appear in the terminal running `initialDeploy.sh`. Follow the scheduler’s decisions separately:
 
 ```bash
-tail -n 100 -F ~/unfaasener/scheduler/logs/initialDeploy.log
+tail -n 100 -F ~/unfaasener/scheduler/logs/scheduler.log
 ```
 
 Watch function output and startup timing records:
@@ -310,41 +321,3 @@ Reusable functions remain in `benchmark.py`: `send_request(config, payload)`,
 `check_completion(config, request_ids)` and `collect(config, folder, requests)`.
 The completion checker accepts a list and does not wait internally. For
 scheduled arrivals, use [FaaSProfiler](#trace-replay).
-
-#### Setting a fixed route or applying defaults
-
-Run these commands on the VM after the benchmark and any outstanding
-workflows have finished. `stop.sh --wait` signals the saved agents and waits
-for them and any outstanding scheduler processes to exit. A successful stop
-comes before changing settings so the scheduler cannot overwrite a fixed route.
-
-```bash
-# GetInput in GCP, all five workers on the host.
-./stop.sh --wait &&
-    ./venv/bin/python configuration.py --route 0AAAAA &&
-    ./start.sh --fixed-route
-
-# After the run, apply the defaults and start normal operation.
-./stop.sh --wait &&
-    ./venv/bin/python configuration.py --defaults &&
-    ./start.sh
-```
-
-Route positions are GetInput, Flip, Rotate, Filter, Greyscale and Resize. The
-first character must be `0`; the others may be `0` (GCP) or `A` (this host).
-Use `0A0000` to offload Flip alone in this single-host ImageProcessing setup.
-
-`configuration.py --route` writes the route to all four Datastore routing fields,
-disables adaptive concurrency, and fixes `mufactor=1`. `start.sh --fixed-route`
-starts only the execution agent. UnFaaSener's existing CPU-overload fallback can
-still forward a worker to GCP.
-
-`configuration.py --defaults` sets the Datastore route to `000000` (all stages
-in GCP), selects `ImageProcessingWorkflow` in latency mode, enables adaptive
-concurrency, and sets `mufactor=1`. Both configuration commands can run on a
-freshly prepared host. Running `start.sh` afterward starts the normal agents,
-so the scheduler can update routing again.
-
-`configuration.py` uses the checkout’s project configuration and scheduler
-service-account key. Agent startup output goes to
-`~/unfaasener/scheduler/logs/initialDeploy.log`.
