@@ -6,8 +6,12 @@ import json
 import math
 import re
 import statistics
+from bisect import bisect_left
 from datetime import datetime, timezone
+from itertools import pairwise
 from pathlib import Path
+
+from sample_vm_cpu import CPU_LOG_NAME, CpuSample
 
 GET_INPUT = "ImageProcessing_GetInput"
 WORKERS = tuple(
@@ -22,6 +26,64 @@ PUBLISH_FIELDS = (
     "publish_to_entry_ms",
 )
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+CPU_AT_ENTRY = "vm_cpu_percent_at_entry"
+
+
+def read_cpu_samples(path):
+    with path.open(newline="", encoding="utf-8") as stream:
+        reader = csv.DictReader(stream)
+        if not set(CpuSample._fields).issubset(reader.fieldnames or ()):
+            raise ValueError(f"Expected VM CPU sampler columns in {path}")
+        try:
+            samples = [
+                CpuSample(*(int(row[field]) for field in CpuSample._fields))
+                for row in reader
+            ]
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid VM CPU sample in {path} on line {reader.line_num}") from exc
+    for earlier, later in pairwise(samples):
+        busy = later.busy_ticks - earlier.busy_ticks
+        total = later.total_ticks - earlier.total_ticks
+        if later.perf_counter_ns <= earlier.perf_counter_ns or total <= 0 or not 0 <= busy <= total:
+            raise ValueError(f"VM CPU samples in {path} have invalid timestamps or counter deltas")
+    return samples
+
+
+def cpu_percent(earlier, later):
+    busy = later.busy_ticks - earlier.busy_ticks
+    total = later.total_ticks - earlier.total_ticks
+    return 100 * busy / total
+
+
+def cpu_at_entry(samples, entered_ns):
+    if not entered_ns or not entered_ns.isdecimal():
+        return ""
+    timestamp = int(entered_ns)
+    if not samples[0].perf_counter_ns < timestamp <= samples[-1].perf_counter_ns:
+        return ""
+    index = bisect_left(samples, timestamp, lo=1, key=lambda sample: sample.perf_counter_ns)
+    return f"{cpu_percent(samples[index - 1], samples[index]):.3f}"
+
+
+def summarize_cpu(samples):
+    heading = "\n## Offloaded VM CPU usage\n\n"
+    if samples is None:
+        return heading + f"No {CPU_LOG_NAME} was found alongside the first GCP log.\n"
+    if len(samples) < 2:
+        return heading + "At least two CPU samples are needed to calculate utilization.\n"
+
+    first, last = samples[0], samples[-1]
+    start = datetime.fromtimestamp(first.unix_ns / 1e9, tz=timezone.utc)
+    end = datetime.fromtimestamp(last.unix_ns / 1e9, tz=timezone.utc)
+    duration = (last.perf_counter_ns - first.perf_counter_ns) / 1e9
+    peak = max(cpu_percent(earlier, later) for earlier, later in pairwise(samples))
+    return (
+        heading
+        + f"**Average CPU usage {cpu_percent(first, last):.2f}%**. Peak sampled interval {peak:.2f}%.\n\n"
+        + f"Capture from {start.isoformat(timespec='seconds')} to {end.isoformat(timespec='seconds')} "
+        + f"({duration:.1f} seconds, {len(samples) - 1} intervals). "
+        + "Usage is measured across all VM CPUs.\n"
+    )
 
 
 def log_fields(line):
@@ -227,11 +289,29 @@ def collect(args):
         args.experiment_id, len(requests), completed, vm_rows, publish_rows,
         args.confidence, args.relative_margin,
     )
+    publish_columns = PUBLISH_FIELDS
+    cpu_path = args.gcp_logs[0].with_name(CPU_LOG_NAME)
+    cpu_samples = None
+    if not args.no_cpu:
+        if cpu_path.exists():
+            cpu_samples = read_cpu_samples(cpu_path)
+            vm_columns = [*vm_columns, CPU_AT_ENTRY]
+            publish_columns = (*PUBLISH_FIELDS, CPU_AT_ENTRY)
+            if len(cpu_samples) >= 2:
+                for row in vm_rows:
+                    row[CPU_AT_ENTRY] = cpu_at_entry(cpu_samples, row["T2_ns"])
+                for row in publish_rows:
+                    if row["placement"] == "vm":
+                        row[CPU_AT_ENTRY] = cpu_at_entry(cpu_samples, row["T2_ns"])
+        summary += summarize_cpu(cpu_samples)
+
     args.run.mkdir(parents=True, exist_ok=False)
     config = {
         key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()
     }
     config["gcp_logs"] = [str(path) for path in args.gcp_logs]
+    if cpu_samples is not None:
+        config["vm_cpu"] = str(cpu_path)
     (args.run / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     outcomes = [
         {**fields, "status": "completed" if req_id in completed else "completion_not_observed"}
@@ -239,7 +319,7 @@ def collect(args):
     ]
     (args.run / "requests.json").write_text(json.dumps(outcomes, indent=2) + "\n", encoding="utf-8")
     write_csv(args.run / "measurements.csv", vm_columns, vm_rows)
-    write_csv(args.run / "publish-to-entry.csv", PUBLISH_FIELDS, publish_rows)
+    write_csv(args.run / "publish-to-entry.csv", publish_columns, publish_rows)
     (args.run / "summary.md").write_text(summary, encoding="utf-8")
 
 
@@ -250,6 +330,8 @@ def main():
                         help="Cloud Logging JSON export. Repeat for multiple files.")
     parser.add_argument("--vm-timings", type=Path, help="Optional startupMeasurements.csv")
     parser.add_argument("--vm-log", type=Path, help="Optional executionLogs.log")
+    parser.add_argument("--no-cpu", action="store_true",
+                        help=f"Skip analysis of {CPU_LOG_NAME} beside the first GCP log")
     parser.add_argument("--outputs", type=Path, help="Optional list of final Storage object names")
     parser.add_argument("--run", required=True, type=Path, help="New results directory")
     parser.add_argument("--confidence", type=float, default=0.95)

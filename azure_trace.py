@@ -42,7 +42,7 @@ def find_pair(pair_id):
     raise ValueError(f"Pair {pair_id} is not in {INVENTORY}.")
 
 
-def export_replay(pair_id, start, end, limit):
+def export_replay(pair_id, start, end, limit, speed=1.0):
     app, func = find_pair(pair_id)
     starts = []
     for row_app, row_func, end_time, duration in trace_rows():
@@ -59,12 +59,15 @@ def export_replay(pair_id, start, end, limit):
 
     origin = starts[0] if start is None else start
     # FaaSProfiler excludes events at t=0. Shift the whole schedule by one second.
-    gaps = [1 + (starts[0] - origin)]
-    gaps.extend(later - earlier for earlier, later in pairwise(starts))
+    gaps = [1 + (starts[0] - origin) / speed]
+    gaps.extend((later - earlier) / speed for earlier, later in pairwise(starts))
+    scheduled_end = sum(gaps)
+    if not math.isfinite(scheduled_end):
+        raise ValueError("--speed is too small for the selected trace.")
 
     config = json.loads((ROOT / "trace.json").read_text(encoding="utf-8"))
     config["test_name"] = f"imageprocessing-replay-{pair_id}"
-    config["test_duration_in_seconds"] = math.ceil(sum(gaps)) + 1
+    config["test_duration_in_seconds"] = math.ceil(scheduled_end) + 1
     config["instances"]["image_processing"]["interarrivals_list"] = gaps
     config["azure_trace"] = {
         "file": SOURCE.name,
@@ -73,6 +76,7 @@ def export_replay(pair_id, start, end, limit):
         "start": start,
         "end": end,
         "limit": limit,
+        "speed": speed,
     }
     output = TRACE_DIR / f"replay-{pair_id}.json"
     output.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
@@ -96,6 +100,12 @@ def main():
     export.add_argument(
         "--limit", type=int, help="Keep only the earliest N invocations in the window"
     )
+    export.add_argument(
+        "--speed",
+        type=float,
+        default=1.0,
+        help="Replay rate multiplier (default: 1.0, use 2.0 for twice the rate)",
+    )
     args = parser.parse_args()
 
     try:
@@ -115,7 +125,9 @@ def main():
                 and args.start >= args.end
             ):
                 parser.error("--end must be later than --start.")
-            export_replay(args.pair_id, args.start, args.end, args.limit)
+            if not math.isfinite(args.speed) or args.speed <= 0:
+                parser.error("--speed must be finite and greater than zero.")
+            export_replay(args.pair_id, args.start, args.end, args.limit, args.speed)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"{error}\n")
 

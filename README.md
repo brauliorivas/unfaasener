@@ -285,6 +285,18 @@ python3 sequential.py --requests 100
 - The sender prints `FAAS_EXPERIMENT_ID` at the start. Use that ID for log export and analysis.
 - It waits for each final image, then advances. It also advances after failures or timeouts. Timed-out workflows may finish later.
 
+### Measuring CPU on the offload VM
+
+On the VM, start the sampler just before sending the experiment's first request.
+
+```bash
+python3 sample_vm_cpu.py runs/trace-123/logs/vm-cpu.csv
+```
+
+Press Ctrl+C after the last workflow finishes. The sampler writes the VM's aggregate CPU counters about once per second. Copy `vm-cpu.csv` alongside the experiment's GetInput JSON export if you analyze the run on another machine.
+
+The report uses the full CPU capture window. The timing CSVs show the CPU usage in the sampled interval containing each VM handler's T2. GCP entries and VM entries outside the capture window have an empty CPU value.
+
 ### Analyzing an experiment
 
 GetInput must be deployed with experiment logging enabled before collecting data. Both senders pass `X-Experiment-ID`. GetInput logs it alongside `reqID`, which joins the workflow's GCP and VM records.
@@ -316,6 +328,7 @@ The analyzer reads local files at the paths you pass. Relative paths start in yo
 | `--gcp-logs FILE` | Required, including for VM runs. Read the JSON export containing GetInput and any GCP worker entries. Repeat for multiple exports. |
 | `--vm-timings FILE` | Optional `startupMeasurements.csv` for the VM T0/T1/T2 breakdown. |
 | `--vm-log FILE` | Optional `executionLogs.log` for VM Pub/Sub-to-handler timing. |
+| `--no-cpu` | Skip CPU analysis. By default, the analyzer reads `vm-cpu.csv` alongside the first `--gcp-logs` file when present. |
 | `--outputs FILE` | Optional list of final Storage object names, one per line, to confirm completion in addition to Resize timing records. |
 | `--run DIR` | Required. Write reports to this new directory. |
 | `--confidence FLOAT` | Confidence level for the sample-size estimate. The default is `0.95`. |
@@ -323,7 +336,7 @@ The analyzer reads local files at the paths you pass. Relative paths start in yo
 
 Omit the VM flags for GCP-only runs.
 
-- `summary.md` reports completion, mean and median latencies, and VM sample-size estimates.
+- `summary.md` reports completion, mean and median latencies, VM sample-size estimates, and average and peak VM CPU usage when sampled.
 - `requests.json` lists workflows observed in the experiment's GetInput logs and their completion status.
 - `measurements.csv` contains VM T0/T1/T2 rows. `publish-to-entry.csv` contains GCP and VM publish-to-handler measurements.
 - `config.json` records the analysis inputs and options.
