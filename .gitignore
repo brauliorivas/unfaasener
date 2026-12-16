@@ -9,7 +9,5 @@ monitoringAgent
 monitoringKey.json
 schedulerKey.json
 vmExeModule.json
-/host-agents/execution-agent/data/startupMeasurements.csv
-/runs/
 AzureFunctionsInvocationTraceForTwoWeeksJan2021.rar
 .env

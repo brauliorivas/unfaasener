@@ -241,6 +241,18 @@ def summarize(experiment_id, count, completed, vm_rows, publish_rows, confidence
 
 def collect(args):
     entries = list(gcp_handler_entries(args.gcp_logs))
+    if args.experiment_id is None:
+        experiment_ids = {
+            fields["experiment_id"] for fields in entries
+            if fields.get("function") == GET_INPUT and fields.get("experiment_id")
+        }
+        if not experiment_ids:
+            raise ValueError("No experiment ID found in GetInput logs.")
+        if len(experiment_ids) > 1:
+            choices = ", ".join(sorted(experiment_ids))
+            raise ValueError(f"Multiple experiment IDs found ({choices}). Select one with --experiment-id.")
+        args.experiment_id = next(iter(experiment_ids))
+
     requests = {
         fields["reqID"]: fields for fields in entries
         if fields.get("function") == GET_INPUT and fields.get("experiment_id") == args.experiment_id
@@ -325,21 +337,41 @@ def collect(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--experiment-id", required=True)
-    parser.add_argument("--gcp-logs", required=True, action="append", type=Path,
+    parser.add_argument("directory", nargs="?", type=Path,
+                        help="Experiment files directory. Writes results to its report/ subdirectory.")
+    parser.add_argument("--experiment-id", help="Experiment ID. Inferred when the directory contains one.")
+    parser.add_argument("--gcp-logs", action="append", type=Path,
                         help="Cloud Logging JSON export. Repeat for multiple files.")
     parser.add_argument("--vm-timings", type=Path, help="Optional startupMeasurements.csv")
     parser.add_argument("--vm-log", type=Path, help="Optional executionLogs.log")
     parser.add_argument("--no-cpu", action="store_true",
                         help=f"Skip analysis of {CPU_LOG_NAME} beside the first GCP log")
     parser.add_argument("--outputs", type=Path, help="Optional list of final Storage object names")
-    parser.add_argument("--run", required=True, type=Path, help="New results directory")
+    parser.add_argument("--run", type=Path, help="New results directory. Defaults to DIRECTORY/report.")
     parser.add_argument("--confidence", type=float, default=0.95)
     parser.add_argument("--relative-margin", type=float, default=0.05)
     args = parser.parse_args()
     if not 0 < args.confidence < 1 or not 0 < args.relative_margin < 1:
         parser.error("Confidence and relative margin must be between 0 and 1.")
     try:
+        if args.directory is not None:
+            if not args.directory.is_dir():
+                raise ValueError(f"Experiment directory does not exist: {args.directory}")
+            if args.gcp_logs is None:
+                args.gcp_logs = [args.directory / "getinput.json"]
+                workers = args.directory / "workers.json"
+                if workers.exists():
+                    args.gcp_logs.append(workers)
+            vm_timings = args.directory / "startupMeasurements.csv"
+            if args.vm_timings is None and vm_timings.exists():
+                args.vm_timings = vm_timings
+            vm_log = args.directory / "executionLogs.log"
+            if args.vm_log is None and vm_log.exists():
+                args.vm_log = vm_log
+            args.run = args.run or args.directory / "report"
+        elif args.experiment_id is None or args.gcp_logs is None or args.run is None:
+            raise ValueError("Pass an experiment directory or supply --experiment-id, --gcp-logs, and --run.")
+
         collect(args)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

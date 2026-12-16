@@ -32,7 +32,9 @@ Log into the VM, pull the repository in `~/unfaasener`, and run the VM commands 
 | [`stop.sh`](stop.sh) | `./stop.sh --wait` | Stops the run launched by `initialDeploy.sh` and waits for it to exit. Omit `--wait` to return after sending the stop signal. |
 | [`sequential.py`](sequential.py) | `python3 sequential.py --requests 2` | Sends ImageProcessing requests one at a time, waits for each final image, and prints the experiment ID. |
 | [`download_experiment_logs.py`](download_experiment_logs.py) | `python3 download_experiment_logs.py ID` | Downloads the experiment's GCP logs to `getinput.json` and `workers.json`. |
-| [`benchmark.py`](benchmark.py) | `python3 benchmark.py --experiment-id ID --gcp-logs getinput.json --gcp-logs workers.json --run runs/image` | Analyzes an experiment from saved GCP and optional VM logs. |
+| [`sample_vm_cpu.py`](sample_vm_cpu.py) | `python3 sample_vm_cpu.py` | Records whole-VM CPU usage during an experiment. See [measuring CPU on the offload VM](#measuring-cpu-on-the-offload-vm). |
+| [`copy.sh`](copy.sh) | `./copy.sh keys` or `./copy.sh pull runs/ID` | Uses `VM_SSH_TARGET` to send local keys to the VM or retrieve VM timing files. |
+| [`benchmark.py`](benchmark.py) | `python3 benchmark.py runs/ID` | Reads the experiment files in `runs/ID` and writes results to `runs/ID/report/`. See [all benchmark flags](#benchmarkpy-flags). |
 | [`vmContainerizer.py`](host-agents/execution-agent/vmContainerizer.py) | `python vmContainerizer.py ImageProcessing_Flip` from `host-agents/execution-agent` with the VM virtual environment active | Downloads deployed GCP function source and builds the local Docker image. See [build VM worker images](#build-vm-worker-images). |
 | [`containerize_image_workflow.sh`](host-agents/execution-agent/containerize_image_workflow.sh) | `./host-agents/execution-agent/containerize_image_workflow.sh` with the VM virtual environment active | Builds local Docker images for all five Image Processing workers. |
 | [`wake_image_workflow.sh`](host-agents/execution-agent/wake_image_workflow.sh) | `./host-agents/execution-agent/wake_image_workflow.sh` | Creates and starts one idle container per worker image. |
@@ -287,15 +289,28 @@ python3 sequential.py --requests 100
 
 ### Measuring CPU on the offload VM
 
-On the VM, start the sampler just before sending the experiment's first request.
+On the VM, start the sampler from `~/unfaasener` just before sending the experiment's first request.
 
 ```bash
-python3 sample_vm_cpu.py runs/trace-123/logs/vm-cpu.csv
+python3 sample_vm_cpu.py
 ```
 
 Press Ctrl+C after the last workflow finishes. The sampler writes the VM's aggregate CPU counters about once per second. Copy `vm-cpu.csv` alongside the experiment's GetInput JSON export if you analyze the run on another machine.
 
 The report uses the full CPU capture window. The timing CSVs show the CPU usage in the sampled interval containing each VM handler's T2. GCP entries and VM entries outside the capture window have an empty CPU value.
+
+### Copying keys and VM timing files
+
+On your computer, set `VM_SSH_TARGET` to the VM's SSH destination, such as `remote@host` or an SSH alias. Run the command you need.
+
+```bash
+export VM_SSH_TARGET=remote@host
+./copy.sh keys
+mkdir -p runs/trace-123
+./copy.sh pull runs/trace-123
+```
+
+`keys` copies the contents of local `keys/*` to `~/unfaasener/keys/` on the VM. `pull` copies `startupMeasurements.csv`, `executionLogs.log`, and `~/unfaasener/vm-cpu.csv` from the VM into the existing local directory.
 
 ### Analyzing an experiment
 
@@ -304,37 +319,43 @@ GetInput must be deployed with experiment logging enabled before collecting data
 With `gcloud` logged in, export both GCP log files for the experiment. Replace `trace-123` with your experiment ID.
 
 ```bash
-python3 download_experiment_logs.py trace-123 --output-dir runs/trace-123/logs
+python3 download_experiment_logs.py trace-123 --output-dir runs/trace-123
 ```
 
 - `getinput.json` identifies the workflow requests in the experiment.
 - `workers.json` contains their GCP worker timings. For an all-VM run, it contains `[]`.
 - The default lookback is one day. Use `--freshness 7d` if needed to cover the run. Omit `--output-dir` to write both files in your current directory.
 
-For VM runs, copy the [VM timing files](#where-timing-measurements-are-stored) to the machine where you will run the analyzer, or pass their paths directly if running on the VM.
+Put the experiment files in one directory. The analyzer looks for these names.
+
+| File | Purpose |
+| --- | --- |
+| `getinput.json` | Required. Identifies the experiment and its requests. |
+| `workers.json` | Optional. GCP worker timing export. |
+| `startupMeasurements.csv` | Optional. VM T0/T1/T2 measurements. |
+| `executionLogs.log` | Optional. VM Pub/Sub-to-handler timings. |
+| `vm-cpu.csv` | Optional. CPU samples from the offloaded VM. |
 
 ```bash
-python3 benchmark.py --experiment-id trace-123 \
-    --gcp-logs runs/trace-123/logs/getinput.json --gcp-logs runs/trace-123/logs/workers.json \
-    --vm-timings startupMeasurements.csv --vm-log executionLogs.log \
-    --run runs/trace-123/report
+python3 benchmark.py runs/trace-123
 ```
 
-The analyzer reads local files at the paths you pass. Relative paths start in your current directory.
+The analyzer infers the experiment ID and writes results to `runs/trace-123/report/`. If the logs contain several experiment IDs, pass `--experiment-id ID` to select one. Use `--run DIR` to write a rerun to a different directory if `report/` already exists. Use `--no-cpu` to skip CPU analysis.
+
+#### `benchmark.py` flags
 
 | Flag | Purpose |
 | --- | --- |
-| `--experiment-id ID` | Required. Match GetInput's experiment ID exactly, then use its `reqID` values to find the worker records. |
-| `--gcp-logs FILE` | Required, including for VM runs. Read the JSON export containing GetInput and any GCP worker entries. Repeat for multiple exports. |
-| `--vm-timings FILE` | Optional `startupMeasurements.csv` for the VM T0/T1/T2 breakdown. |
-| `--vm-log FILE` | Optional `executionLogs.log` for VM Pub/Sub-to-handler timing. |
+| `-h`, `--help` | Print the command-line usage and exit. |
+| `--experiment-id ID` | Select an experiment. Required when the logs contain more than one ID or when calling the script without a directory. |
+| `--gcp-logs FILE` | Supply a Cloud Logging JSON export directly. Repeat for multiple exports. Required when calling the script without a directory. |
+| `--vm-timings FILE` | Supply the VM startup timings from a custom path. |
+| `--vm-log FILE` | Supply the VM execution log from a custom path. |
 | `--no-cpu` | Skip CPU analysis. By default, the analyzer reads `vm-cpu.csv` alongside the first `--gcp-logs` file when present. |
 | `--outputs FILE` | Optional list of final Storage object names, one per line, to confirm completion in addition to Resize timing records. |
-| `--run DIR` | Required. Write reports to this new directory. |
+| `--run DIR` | Write reports to a new directory. Defaults to `report/` inside the experiment directory. Required when calling the script without a directory. |
 | `--confidence FLOAT` | Confidence level for the sample-size estimate. The default is `0.95`. |
 | `--relative-margin FLOAT` | Relative margin around the mean for the sample-size estimate. The default is `0.05` (±5%). |
-
-Omit the VM flags for GCP-only runs.
 
 - `summary.md` reports completion, mean and median latencies, VM sample-size estimates, and average and peak VM CPU usage when sampled.
 - `requests.json` lists workflows observed in the experiment's GetInput logs and their completion status.

@@ -61,6 +61,7 @@ if ! command -v docker > /dev/null; then
     sudo apt install -y docker.io
 fi
 sudo apt-get install -y libpstreams-dev
+sudo groupadd docker
 sudo apt-get install build-essential
 sudo  usermod -a -G docker  $USER
 arr=("DNAVisualizationWorkflow" "ImageProcessingWorkflow" "RegressionTuningWorkflow" "Text2SpeechCensoringWorkflow" "VideoAnalyticsWorkflow")
