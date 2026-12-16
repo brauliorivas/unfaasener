@@ -62,10 +62,9 @@ To get all five worker containers ready after building the images, run `./host-a
 Set these variables before running either `sequential.py` or FaaSProfiler. Use a fresh experiment ID for each run you want to analyze separately.
 
 ```bash
-export FAAS_ENDPOINT_URL="https://northamerica-northeast1-serverless-research-espol.cloudfunctions.net/ImageProcessing_GetInput"
-export FAAS_EXPERIMENT_ID="image-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
-faas_identity_token=$(gcloud auth print-identity-token) &&
-    export FAAS_AUTHORIZATION="Bearer $faas_identity_token"
+export FAAS_ENDPOINT_URL="FAAS_ENDPOINT_URL"
+export FAAS_EXPERIMENT_ID="ANYNOTREPATEDVALUE"
+export FAAS_AUTHORIZATION="Bearer HEREGCLOUDTOKEN"
 ```
 
 ### Trace replay
