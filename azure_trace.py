@@ -67,7 +67,12 @@ def export_replay(pair_id, start, end, limit, speed=1.0):
 
     config = json.loads((ROOT / "trace.json").read_text(encoding="utf-8"))
     config["test_name"] = f"imageprocessing-replay-{pair_id}"
-    config["test_duration_in_seconds"] = math.ceil(scheduled_end) + 1
+    duration_seconds = math.ceil(scheduled_end) + 1
+    days, remainder = divmod(duration_seconds, 86400)
+    hours, remainder = divmod(remainder, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    config["test_duration_in_seconds"] = duration_seconds
+    config["estimated_test_duration"] = f"{days:02d}:{hours:02d}:{minutes:02d}:{seconds:02d}"
     config["instances"]["image_processing"]["interarrivals_list"] = gaps
     config["azure_trace"] = {
         "file": SOURCE.name,

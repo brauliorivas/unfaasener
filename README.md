@@ -17,6 +17,126 @@ Our 2023 USENIX ATC paper provides in-depth insights into the design and evaluat
 * [Paper PDF](https://www.usenix.org/system/files/atc23-sadeghian.pdf)
 * [Presentation](https://www.youtube.com/watch?v=Yk9N5Ui6oaI)
 
+## VM benchmark checklist
+
+This example uses one Ubuntu 22.04 or 24.04 VM with sudo access and the existing ImageProcessing deployment in `serverless-research-espol`. Before starting, make sure GetInput logs the experiment ID, `test.png` is in the input bucket, and the three service-account key files are in `keys/` in your local checkout. [GCP and offload host setup](#gcp-and-offload-host-setup)
+
+### Setup
+
+1. **Local, from your UnFaaSener checkout.** Set the SSH destination and connect.
+
+   ```bash
+   export VM_TARGET=remote@host
+   ssh "$VM_TARGET"
+   ```
+
+2. **VM.** Clone the `research` branch over HTTPS into your home directory.
+
+   ```bash
+   cd ~
+   git clone --branch research https://github.com/brauliorivas/unfaasener.git
+   cd ~/unfaasener
+   ```
+
+3. **Local, in a second terminal.** From your checkout, copy the keys before running setup. 
+
+   ```bash
+   ./copy.sh keys
+   ```
+
+4. **VM.** Run setup and follow the Google sign-in prompt. Reconnect after setup so Docker group membership takes effect.
+
+   ```bash
+   ./short_setup.sh
+   ```
+
+### Run an experiment
+
+1. **VM.** Stop any previous run. Build the worker images if they are missing or the deployed worker code changed.
+
+   ```bash
+   cd ~/unfaasener
+   export PATH="$HOME/.juliaup/bin:$PATH"
+   source venv/bin/activate
+   ./stop.sh --wait
+   ```
+
+   ```bash
+   ./host-agents/execution-agent/containerize_image_workflow.sh
+   ```
+
+2. **VM.** Set the route if needed. This example sends all five workers to the VM and keeps GetInput on GCP.
+
+   ```bash
+   python3 scheduler/resetRoutingDecisions.py ImageProcessingWorkflow 1 --route 0AAAAA
+   ```
+
+3. **VM.** Start the agents and leave this terminal open. Wait for the execution agent to say it is listening on `vmSubscriber1`.
+
+   ```bash
+   ./initialDeploy.sh ImageProcessingWorkflow 1 cost --no-monitor
+   ```
+
+4. **VM, in a second SSH terminal.** For a warm-container experiment, start the containers now. The launcher stops existing containers during startup.
+
+   ```bash
+   cd ~/unfaasener
+   ./host-agents/execution-agent/wake_image_workflow.sh
+   ```
+
+5. **Local.** Use the same terminal for sending traffic and analyzing the run. If this is your first FaaSProfiler run in this checkout, initialize and configure it once. The configure script requires `sponge` from `moreutils`, and the replay command uses `uv`.
+
+   ```bash
+   git -c 'url.https://github.com/.insteadOf=git@github.com:' submodule update --init tools/faas-profiler
+   (cd tools/faas-profiler && bash configure.sh)
+   ```
+
+   Sign in with `gcloud auth login` if needed. Generate a fresh identity token shortly before sending so it is less than an hour old.
+
+   ```bash
+   export FAAS_EXPERIMENT_ID="image-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+   FAAS_ENDPOINT_URL=$(gcloud functions describe ImageProcessing_GetInput \
+       --project serverless-research-espol --region northamerica-northeast1 \
+       --format='value(httpsTrigger.url)') && export FAAS_ENDPOINT_URL
+   faas_identity_token=$(gcloud auth print-identity-token) &&
+       export FAAS_AUTHORIZATION="Bearer $faas_identity_token"
+   ```
+
+6. **VM, in the second SSH terminal.** Start CPU sampling just before sending traffic. Move the previous `vm-cpu.csv` aside first if one exists.
+
+   ```bash
+   cd ~/unfaasener
+   python3 sample_vm_cpu.py
+   ```
+
+7. **Local.** Choose one sender. For a sequential run, set the request count.
+
+   ```bash
+   python3 sequential.py --requests 100
+   ```
+
+   For FaaSProfiler, this command uses the smoke trace. For an Azure replay, substitute the exported `../../trace/replay-PAIR_ID.json`. [Trace replay](#trace-replay)
+
+   ```bash
+   (cd tools/faas-profiler && uv run ./WorkloadInvoker -c ../../trace.json)
+   ```
+
+8. **Wait for the workflows to finish.** A replay sender can finish submitting requests while downstream workers are still running. Check for the final resized outputs, then press Ctrl+C in the VM terminal running the CPU sampler. [Manual request verification](docs/manual-request-verification.md)
+
+### Analyze
+
+**Local, from your UnFaaSener checkout.** Use the same `VM_TARGET` and `FAAS_EXPERIMENT_ID` as above. Pull the VM measurements and download the GCP logs into the same directory.
+
+```bash
+run_dir="runs/$FAAS_EXPERIMENT_ID"
+mkdir -p "$run_dir"
+./copy.sh pull "$run_dir"
+python3 download_experiment_logs.py "$FAAS_EXPERIMENT_ID" --output-dir "$run_dir"
+python3 benchmark.py "$run_dir"
+```
+
+Open `runs/<experiment-id>/report/summary.md` for the latency and CPU results.
+
 ## Script quick reference
 
 Log into the VM, pull the repository in `~/unfaasener`, and run the VM commands from that checkout. Trace replay can run from your computer.
@@ -33,7 +153,7 @@ Log into the VM, pull the repository in `~/unfaasener`, and run the VM commands 
 | [`sequential.py`](sequential.py) | `python3 sequential.py --requests 2` | Sends ImageProcessing requests one at a time, waits for each final image, and prints the experiment ID. |
 | [`download_experiment_logs.py`](download_experiment_logs.py) | `python3 download_experiment_logs.py ID` | Downloads the experiment's GCP logs to `getinput.json` and `workers.json`. |
 | [`sample_vm_cpu.py`](sample_vm_cpu.py) | `python3 sample_vm_cpu.py` | Records whole-VM CPU usage during an experiment. See [measuring CPU on the offload VM](#measuring-cpu-on-the-offload-vm). |
-| [`copy.sh`](copy.sh) | `./copy.sh keys` or `./copy.sh pull runs/ID` | Uses `VM_SSH_TARGET` to send local keys to the VM or retrieve VM timing files. |
+| [`copy.sh`](copy.sh) | `./copy.sh keys` or `./copy.sh pull runs/ID` | Uses `VM_TARGET` to send local keys to the VM or retrieve VM timing files. |
 | [`benchmark.py`](benchmark.py) | `python3 benchmark.py runs/ID` | Reads the experiment files in `runs/ID` and writes results to `runs/ID/report/`. See [all benchmark flags](#benchmarkpy-flags). |
 | [`vmContainerizer.py`](host-agents/execution-agent/vmContainerizer.py) | `python vmContainerizer.py ImageProcessing_Flip` from `host-agents/execution-agent` with the VM virtual environment active | Downloads deployed GCP function source and builds the local Docker image. See [build VM worker images](#build-vm-worker-images). |
 | [`containerize_image_workflow.sh`](host-agents/execution-agent/containerize_image_workflow.sh) | `./host-agents/execution-agent/containerize_image_workflow.sh` with the VM virtual environment active | Builds local Docker images for all five Image Processing workers. |
@@ -300,10 +420,10 @@ The report uses the full CPU capture window. The timing CSVs show the CPU usage 
 
 ### Copying keys and VM timing files
 
-On your computer, set `VM_SSH_TARGET` to the VM's SSH destination, such as `remote@host` or an SSH alias. Run the command you need.
+On your computer, set `VM_TARGET` to the VM's SSH destination, such as `remote@host` or an SSH alias. Run the command you need.
 
 ```bash
-export VM_SSH_TARGET=remote@host
+export VM_TARGET=remote@host
 ./copy.sh keys
 mkdir -p runs/trace-123
 ./copy.sh pull runs/trace-123
