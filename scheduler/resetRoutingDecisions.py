@@ -70,9 +70,7 @@ class resetDecision:
                 f.write("\n")
 
     def resetSavedTimestamps(self):
-        now = datetime.datetime.now(datetime.timezone.utc).strftime(
-            "%Y-%m-%d %H:%M:%S.%f"
-        )
+        now = str(datetime.datetime.now())
         folder = Path(self.jsonPath).with_suffix("")
         folder.mkdir(parents=True, exist_ok=True)
         newData = {}
